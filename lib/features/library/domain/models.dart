@@ -551,6 +551,48 @@ class FavoriteFolder {
 
 // ===== 聚合状态 =====
 /// 视频库快照。UI 只读取该快照，所有写操作走 Repository。
+/// 某部视频上次使用的字幕与音轨选择。
+///
+/// 只保存模式字符串与文件内轨道 ID，不依赖播放器枚举；
+/// `auto` 表示跟随文件默认，`off` 只用于字幕。
+class MediaTrackPreference {
+  const MediaTrackPreference({
+    this.subtitleMode,
+    this.subtitleTrackId,
+    this.audioMode,
+    this.audioTrackId,
+  });
+
+  /// 字幕：`auto` / `off` / `track`；null 表示从未记录。
+  final String? subtitleMode;
+  final String? subtitleTrackId;
+
+  /// 音轨：`auto` / `track`；null 表示从未记录。
+  final String? audioMode;
+  final String? audioTrackId;
+
+  bool get isEmpty => subtitleMode == null && audioMode == null;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'subtitleMode': subtitleMode,
+    'subtitleTrackId': subtitleTrackId,
+    'audioMode': audioMode,
+    'audioTrackId': audioTrackId,
+  };
+
+  static MediaTrackPreference? fromJson(Map<String, dynamic> json) {
+    final String? subtitleMode = json['subtitleMode'] as String?;
+    final String? audioMode = json['audioMode'] as String?;
+    if (subtitleMode == null && audioMode == null) return null;
+    return MediaTrackPreference(
+      subtitleMode: subtitleMode,
+      subtitleTrackId: json['subtitleTrackId'] as String?,
+      audioMode: audioMode,
+      audioTrackId: json['audioTrackId'] as String?,
+    );
+  }
+}
+
 class LibraryState {
   const LibraryState({
     this.media = const <MediaItem>[],
@@ -559,6 +601,7 @@ class LibraryState {
     this.playlists = const <Playlist>[],
     this.favoriteFolders = const <FavoriteFolder>[],
     this.progress = const <String, PlaybackProgress>{},
+    this.trackPrefs = const <String, MediaTrackPreference>{},
     this.permission = MediaPermission.unknown,
     this.isScanning = false,
     this.scanProgress = 0,
@@ -572,6 +615,9 @@ class LibraryState {
   final List<Playlist> playlists;
   final List<FavoriteFolder> favoriteFolders;
   final Map<String, PlaybackProgress> progress;
+
+  /// 每部视频上次选择的内嵌字幕与音轨。
+  final Map<String, MediaTrackPreference> trackPrefs;
   final MediaPermission permission;
   final bool isScanning;
   final double scanProgress;
@@ -630,6 +676,9 @@ class LibraryState {
   }
 
   PlaybackProgress? progressOf(String mediaId) => progress[mediaId];
+
+  MediaTrackPreference? trackPreferenceOf(String mediaId) =>
+      trackPrefs[mediaId];
 
   /// 首页文件夹：只展示有视频且未隐藏的文件夹。
   List<SourceFolder> get visibleFolders {
@@ -741,6 +790,7 @@ class LibraryState {
     List<Playlist>? playlists,
     List<FavoriteFolder>? favoriteFolders,
     Map<String, PlaybackProgress>? progress,
+    Map<String, MediaTrackPreference>? trackPrefs,
     MediaPermission? permission,
     bool? isScanning,
     double? scanProgress,
@@ -755,6 +805,7 @@ class LibraryState {
       playlists: playlists ?? this.playlists,
       favoriteFolders: favoriteFolders ?? this.favoriteFolders,
       progress: progress ?? this.progress,
+      trackPrefs: trackPrefs ?? this.trackPrefs,
       permission: permission ?? this.permission,
       isScanning: isScanning ?? this.isScanning,
       scanProgress: scanProgress ?? this.scanProgress,
@@ -775,6 +826,14 @@ class LibraryState {
         .toList(),
     'progress': progress.values
         .map((PlaybackProgress record) => record.toJson())
+        .toList(),
+    'trackPrefs': trackPrefs.entries
+        .map(
+          (MapEntry<String, MediaTrackPreference> entry) => <String, dynamic>{
+            'mediaId': entry.key,
+            ...entry.value.toJson(),
+          },
+        )
         .toList(),
     'permission': permission.name,
     'lastScanAt': lastScanAt?.toIso8601String(),

@@ -82,6 +82,18 @@ class LibraryRepository {
       progress[record.mediaId] = record;
     }
 
+    final Map<String, MediaTrackPreference> trackPrefs =
+        <String, MediaTrackPreference>{};
+    for (final Map<String, dynamic> json
+        in database.readList('trackPrefs').whereType<Map<String, dynamic>>()) {
+      final String mediaId = '${json['mediaId'] ?? ''}';
+      if (mediaId.isEmpty) continue;
+      final MediaTrackPreference? preference = MediaTrackPreference.fromJson(
+        json,
+      );
+      if (preference != null) trackPrefs[mediaId] = preference;
+    }
+
     return LibraryState(
       media: media,
       folders: folders,
@@ -89,6 +101,7 @@ class LibraryRepository {
       playlists: playlists,
       favoriteFolders: favoriteFolders,
       progress: progress,
+      trackPrefs: trackPrefs,
       permission: MediaPermission.values.firstWhere(
         (MediaPermission value) =>
             value.name == (database.data['permission'] as String? ?? 'unknown'),
@@ -791,6 +804,34 @@ class LibraryRepository {
     return next;
   }
 
+  /// 记录一部视频上次的字幕与音轨选择。
+  ///
+  /// 与播放进度分开存放：只选轨道、还没形成观看记录时也不会影响历史列表。
+  LibraryState saveTrackPreference(
+    LibraryState state, {
+    required String mediaId,
+    required String? subtitleMode,
+    required String? subtitleTrackId,
+    required String? audioMode,
+    required String? audioTrackId,
+  }) {
+    final Map<String, MediaTrackPreference> prefs =
+        Map<String, MediaTrackPreference>.of(state.trackPrefs);
+    if (mediaId.isEmpty || (subtitleMode == null && audioMode == null)) {
+      prefs.remove(mediaId);
+    } else {
+      prefs[mediaId] = MediaTrackPreference(
+        subtitleMode: subtitleMode,
+        subtitleTrackId: subtitleTrackId,
+        audioMode: audioMode,
+        audioTrackId: audioTrackId,
+      );
+    }
+    final LibraryState next = state.copyWith(trackPrefs: prefs);
+    _persist(next);
+    return next;
+  }
+
   LibraryState clearProgress(LibraryState state, String mediaId) {
     final Map<String, PlaybackProgress> progress =
         Map<String, PlaybackProgress>.of(state.progress)..remove(mediaId);
@@ -813,6 +854,7 @@ class LibraryRepository {
       media: <MediaItem>[],
       folders: <SourceFolder>[],
       progress: const <String, PlaybackProgress>{},
+      trackPrefs: const <String, MediaTrackPreference>{},
     );
     _persist(next);
     return next;
@@ -845,6 +887,18 @@ class LibraryRepository {
       ..writeTable(
         'progress',
         state.progress.values.map((PlaybackProgress p) => p.toJson()).toList(),
+      )
+      ..writeTable(
+        'trackPrefs',
+        state.trackPrefs.entries
+            .map(
+              (MapEntry<String, MediaTrackPreference> entry) =>
+                  <String, dynamic>{
+                    'mediaId': entry.key,
+                    ...entry.value.toJson(),
+                  },
+            )
+            .toList(),
       )
       ..writeTable('permission', state.permission.name)
       ..writeTable('lastScanAt', state.lastScanAt?.toIso8601String());

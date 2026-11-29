@@ -137,6 +137,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               speed: _speedToPersist,
             );
           },
+      readTrackPreference: (String mediaId) =>
+          libraryController.trackPreferenceOf(mediaId),
+      saveTrackPreference:
+          ({
+            required String mediaId,
+            required String subtitleMode,
+            required String? subtitleTrackId,
+            required String audioMode,
+            required String? audioTrackId,
+          }) {
+            libraryController.saveTrackPreference(
+              mediaId: mediaId,
+              subtitleMode: subtitleMode,
+              subtitleTrackId: subtitleTrackId,
+              audioMode: audioMode,
+              audioTrackId: audioTrackId,
+            );
+          },
       initialSpeed: ref.read(settingsControllerProvider).defaultSpeed,
     );
     // 首帧即绑定当前视频，避免在 post-frame 打开前渲染错误页。

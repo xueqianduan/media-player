@@ -28,6 +28,19 @@ typedef ProgressSaver =
 /// 播放源解析：相册资源需要先换取本地文件路径。
 typedef SourceResolver = Future<String?> Function(MediaItem item);
 
+/// 读取某部视频上次使用的字幕与音轨。
+typedef TrackPreferenceReader = MediaTrackPreference? Function(String mediaId);
+
+/// 记录某部视频当前的字幕与音轨选择。
+typedef TrackPreferenceSaver =
+    void Function({
+      required String mediaId,
+      required String subtitleMode,
+      required String? subtitleTrackId,
+      required String audioMode,
+      required String? audioTrackId,
+    });
+
 /// 播放会话：统一管理播放引擎、播放队列与进度记忆。
 ///
 /// 高频进度只更新 [position]，不触发整页重建。
@@ -38,6 +51,8 @@ class PlaybackSession {
     required this.mediaById,
     required this.resolveSource,
     required this.onSaveProgress,
+    this.readTrackPreference,
+    this.saveTrackPreference,
     double initialSpeed = 1.0,
   }) : speed = ValueNotifier<double>(initialSpeed) {
     _subscriptions.addAll(<StreamSubscription<dynamic>>[
@@ -68,10 +83,14 @@ class PlaybackSession {
         status.value = PlaybackStatus.error;
       }),
       engine.subtitlesStream.listen((PlaybackSubtitles value) {
-        if (!_disposed) subtitles.value = value;
+        if (_disposed) return;
+        subtitles.value = value;
+        unawaited(_restoreTracksWhenReady());
       }),
       engine.audioStream.listen((PlaybackAudio value) {
-        if (!_disposed) audio.value = value;
+        if (_disposed) return;
+        audio.value = value;
+        unawaited(_restoreTracksWhenReady());
       }),
     ]);
     _autoSaveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -84,6 +103,8 @@ class PlaybackSession {
   final Map<String, MediaItem> mediaById;
   final SourceResolver resolveSource;
   final ProgressSaver onSaveProgress;
+  final TrackPreferenceReader? readTrackPreference;
+  final TrackPreferenceSaver? saveTrackPreference;
 
   final ValueNotifier<Duration> position = ValueNotifier<Duration>(
     Duration.zero,
@@ -117,6 +138,8 @@ class PlaybackSession {
   bool _changingSubtitle = false;
   bool _changingAudio = false;
   int _mediaRevision = 0;
+  MediaTrackPreference? _pendingTrackPreference;
+  bool _restoringTracks = false;
 
   MediaItem? get currentItem {
     final String? id = currentMediaId.value;
@@ -160,6 +183,8 @@ class PlaybackSession {
     _opening = true;
     _mediaRevision++;
     currentMediaId.value = id;
+    _pendingTrackPreference = readTrackPreference?.call(id);
+    _restoringTracks = false;
     completed.value = false;
     error.value = null;
     position.value = Duration.zero;
@@ -200,7 +225,85 @@ class PlaybackSession {
       status.value = PlaybackStatus.error;
     } finally {
       _opening = false;
+      if (status.value == PlaybackStatus.error) {
+        _pendingTrackPreference = null;
+      } else {
+        // 轨道列表此时才真正可读，按这部视频上次的选择恢复。
+        unawaited(_restoreTracksWhenReady());
+      }
     }
+  }
+
+  /// 等当前视频的字幕和音轨都读取完成，再套用保存的选择。
+  Future<void> _restoreTracksWhenReady() async {
+    final MediaTrackPreference? pending = _pendingTrackPreference;
+    if (pending == null || _disposed || _opening || _restoringTracks) return;
+    // 用户已经手动切换时以用户选择为准，不再套用旧偏好。
+    if (_changingSubtitle || _changingAudio) return;
+    final PlaybackSubtitles subtitleState = subtitles.value;
+    final PlaybackAudio audioState = audio.value;
+    if (subtitleState.loading || audioState.loading) return;
+
+    _pendingTrackPreference = null;
+    _restoringTracks = true;
+    final int revision = _mediaRevision;
+    try {
+      final String? subtitleMode = pending.subtitleMode;
+      final String? subtitleTrackId = pending.subtitleTrackId;
+      try {
+        if (subtitleMode == SubtitleSelectionMode.off.name) {
+          await engine.disableSubtitles();
+        } else if (subtitleMode == SubtitleSelectionMode.track.name &&
+            subtitleTrackId != null &&
+            subtitleState.tracks.any(
+              (SubtitleTrackInfo track) =>
+                  track.id == subtitleTrackId && track.supportsTextRendering,
+            )) {
+          await engine.selectSubtitleTrack(subtitleTrackId);
+        }
+        if (!_disposed && revision == _mediaRevision) {
+          subtitles.value = engine.subtitles;
+        }
+      } on Object catch (error) {
+        debugPrint('[LumiPlayer] restore subtitle failed: $error');
+      }
+      if (_disposed || revision != _mediaRevision) return;
+
+      final String? audioMode = pending.audioMode;
+      final String? audioTrackId = pending.audioTrackId;
+      if (audioMode == AudioSelectionMode.track.name &&
+          audioTrackId != null &&
+          audioState.tracks.any(
+            (AudioTrackInfo track) => track.id == audioTrackId,
+          )) {
+        try {
+          await engine.selectAudioTrack(audioTrackId);
+          if (!_disposed && revision == _mediaRevision) {
+            audio.value = engine.audio;
+          }
+        } on Object catch (error) {
+          debugPrint('[LumiPlayer] restore audio failed: $error');
+        }
+      }
+    } finally {
+      _restoringTracks = false;
+    }
+  }
+
+  /// 用户主动切换后写入这部视频的偏好。
+  void _persistTrackPreference() {
+    final TrackPreferenceSaver? saver = saveTrackPreference;
+    final String? id = currentMediaId.value;
+    if (_disposed || saver == null || id == null) return;
+    final SubtitleSelection subtitleSelection = subtitles.value.selection;
+    final AudioSelection audioSelection = audio.value.selection;
+    saver(
+      mediaId: id,
+      subtitleMode: subtitleSelection.mode.name,
+      subtitleTrackId: subtitleSelection.trackId,
+      audioMode: audioSelection.mode.name,
+      audioTrackId: audioSelection.trackId,
+    );
   }
 
   final ValueNotifier<bool> completed = ValueNotifier<bool>(false);
@@ -271,13 +374,14 @@ class PlaybackSession {
   }
 
   Future<void> _changeSubtitle(Future<void> Function() change) async {
-    if (_disposed || _opening || _changingSubtitle) return;
+    if (_disposed || _opening || _changingSubtitle || _restoringTracks) return;
     if (status.value == PlaybackStatus.idle ||
         status.value == PlaybackStatus.initializing ||
         status.value == PlaybackStatus.error) {
       return;
     }
     final int revision = _mediaRevision;
+    _pendingTrackPreference = null;
     _changingSubtitle = true;
     subtitleBusy.value = true;
     subtitleError.value = null;
@@ -285,6 +389,7 @@ class PlaybackSession {
       await change();
       if (_disposed || revision != _mediaRevision) return;
       subtitles.value = engine.subtitles;
+      _persistTrackPreference();
     } on Object catch (message) {
       debugPrint('[LumiPlayer] change subtitle failed: $message');
       if (!_disposed && revision == _mediaRevision) {
@@ -306,13 +411,14 @@ class PlaybackSession {
   }
 
   Future<void> _changeAudio(Future<void> Function() change) async {
-    if (_disposed || _opening || _changingAudio) return;
+    if (_disposed || _opening || _changingAudio || _restoringTracks) return;
     if (status.value == PlaybackStatus.idle ||
         status.value == PlaybackStatus.initializing ||
         status.value == PlaybackStatus.error) {
       return;
     }
     final int revision = _mediaRevision;
+    _pendingTrackPreference = null;
     _changingAudio = true;
     audioBusy.value = true;
     audioError.value = null;
@@ -320,6 +426,7 @@ class PlaybackSession {
       await change();
       if (_disposed || revision != _mediaRevision) return;
       audio.value = engine.audio;
+      _persistTrackPreference();
     } on Object catch (message) {
       debugPrint('[LumiPlayer] change audio failed: $message');
       if (!_disposed && revision == _mediaRevision) {

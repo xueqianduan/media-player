@@ -249,6 +249,29 @@ class LibraryController extends Notifier<LibraryState> {
     );
   }
 
+  PlaybackProgress? progressOf(String mediaId) => state.progressOf(mediaId);
+
+  MediaTrackPreference? trackPreferenceOf(String mediaId) =>
+      state.trackPreferenceOf(mediaId);
+
+  /// 记住这部视频当前的字幕与音轨选择。
+  void saveTrackPreference({
+    required String mediaId,
+    required String? subtitleMode,
+    required String? subtitleTrackId,
+    required String? audioMode,
+    required String? audioTrackId,
+  }) {
+    state = _repository.saveTrackPreference(
+      state,
+      mediaId: mediaId,
+      subtitleMode: subtitleMode,
+      subtitleTrackId: subtitleTrackId,
+      audioMode: audioMode,
+      audioTrackId: audioTrackId,
+    );
+  }
+
   void clearHistoryEntry(String mediaId) {
     state = _repository.clearProgress(state, mediaId);
   }
