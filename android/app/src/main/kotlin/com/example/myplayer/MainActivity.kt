@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
+import com.example.myplayer.comics.ComicBridge
 import com.example.myplayer.transfer.TransferBridge
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,6 +19,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
 
     private lateinit var transferBridge: TransferBridge
+    private lateinit var comicBridge: ComicBridge
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -67,6 +69,13 @@ class MainActivity : FlutterActivity() {
             ::launchDirectory,
         )
         transferBridge.register()
+
+        comicBridge = ComicBridge(
+            this,
+            flutterEngine.dartExecutor.binaryMessenger,
+            ::launchComicDirectory,
+        )
+        comicBridge.register()
     }
 
     private fun launchDocuments() {
@@ -87,6 +96,14 @@ class MainActivity : FlutterActivity() {
             addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(intent, REQ_DIRECTORY)
+    }
+
+    private fun launchComicDirectory() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_COMIC_DIRECTORY)
     }
 
     @Deprecated("FlutterActivity 只暴露 startActivityForResult")
@@ -113,11 +130,19 @@ class MainActivity : FlutterActivity() {
                     if (resultCode == Activity.RESULT_OK) data?.data else null,
                 )
             }
+            REQ_COMIC_DIRECTORY -> {
+                if (::comicBridge.isInitialized) {
+                    comicBridge.onDirectoryPicked(
+                        if (resultCode == Activity.RESULT_OK) data?.data else null,
+                    )
+                }
+            }
         }
     }
 
     companion object {
         private const val REQ_DOCUMENTS = 4101
         private const val REQ_DIRECTORY = 4102
+        private const val REQ_COMIC_DIRECTORY = 4203
     }
 }

@@ -79,6 +79,7 @@ class LocalDatabase {
     'playlists': <dynamic>[],
     'progress': <dynamic>[],
     'trackPrefs': <dynamic>[],
+    'comics': <dynamic>[],
     'settings': <String, dynamic>{},
     'permission': 'unknown',
   };
@@ -115,6 +116,8 @@ class LocalDatabase {
     data['progress'] ??= <dynamic>[];
     // 每部视频上次的字幕/音轨选择，旧数据读取时补空表。
     data['trackPrefs'] ??= <dynamic>[];
+    // 本地漫画册：章节、页序与每话进度。
+    data['comics'] ??= <dynamic>[];
     // 收藏夹（可多选），旧版本只有 media.isFavorite 布尔值。
     data['favoriteFolders'] ??= <dynamic>[];
     // 网络模块（收藏直播间 / 双路组合 / 网络视频直链）。新增表无需升版本，

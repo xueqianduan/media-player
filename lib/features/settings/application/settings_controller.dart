@@ -69,6 +69,12 @@ class SettingsController extends Notifier<AppSettings> {
 
   // ===== 直播飘屏弹幕 =====
 
+  /// 漫画阅读器主题；未知值由阅读器回退为清爽云白。
+  void setComicReaderTheme(String value) {
+    if (state.comicReaderTheme == value) return;
+    _update(state.copyWith(comicReaderTheme: value));
+  }
+
   void setDanmakuEnabled(bool enabled) {
     _update(state.copyWith(danmakuEnabled: enabled));
   }

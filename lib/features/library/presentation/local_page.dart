@@ -14,6 +14,8 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/ui_kit.dart';
+import '../../comics/presentation/comic_actions.dart';
+import '../../comics/presentation/comic_shelf_view.dart';
 import '../../settings/application/settings_controller.dart';
 import '../application/library_controller.dart';
 import '../domain/models.dart';
@@ -21,13 +23,20 @@ import 'import_action.dart';
 import 'video_actions.dart';
 import 'widgets/media_selection.dart';
 
-/// 本地视频首页：文件夹优先，不展示文件夹内部封面。
-class LocalPage extends ConsumerWidget {
+/// 本地页：视频与漫画两个分区。
+class LocalPage extends ConsumerStatefulWidget {
   const LocalPage({super.key});
 
   @override
+  ConsumerState<LocalPage> createState() => _LocalPageState();
+}
+
+class _LocalPageState extends ConsumerState<LocalPage> {
+  int _section = 0;
+
+  @override
   // ===== 首页骨架 =====
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final LibraryState state = ref.watch(libraryControllerProvider);
     final SettingsController settings = ref.read(
       settingsControllerProvider.notifier,
@@ -39,102 +48,131 @@ class LocalPage extends ConsumerWidget {
       child: Column(
         children: <Widget>[
           PageHeader(
-            title: '本地视频',
-            actions: <Widget>[
-              MediaPageActions(
-                onSearch: () => context.push('/search'),
-                onSort: () async {
-                  final SortOption? option = await showSortSheet(
-                    context,
-                    ref.read(settingsControllerProvider).sortOption,
-                  );
-                  if (option != null) settings.setSortOption(option);
-                },
-                showViewToggle: false,
-                showMore: true,
-                onMore: () => _showMoreActions(context, ref),
-              ),
-            ],
+            title: _section == 0 ? '本地视频' : '漫画书架',
+            actions: _section == 0
+                ? <Widget>[
+                    MediaPageActions(
+                      onSearch: () => context.push('/search'),
+                      onSort: () async {
+                        final SortOption? option = await showSortSheet(
+                          context,
+                          ref.read(settingsControllerProvider).sortOption,
+                        );
+                        if (option != null) settings.setSortOption(option);
+                      },
+                      showViewToggle: false,
+                      showMore: true,
+                      onMore: () => _showMoreActions(context, ref),
+                    ),
+                  ]
+                : <Widget>[
+                    IconButton(
+                      tooltip: '新建漫画册',
+                      onPressed: _createComic,
+                      icon: const Icon(Icons.add_rounded, size: 22),
+                    ),
+                  ],
+          ),
+          _LocalSectionSwitch(
+            section: _section,
+            onChanged: (int value) => setState(() => _section = value),
           ),
           Expanded(
-            child: RefreshIndicator(
-              onRefresh: () =>
-                  ref.read(libraryControllerProvider.notifier).scan(),
-              color: AppColors.primary,
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                children: <Widget>[
-                  _QuickActions(state: state),
-                  if (state.isScanning) ...<Widget>[
-                    const SizedBox(height: 12),
-                    _ScanningBanner(state: state),
-                  ],
-                  if (!state.permission.canRead &&
-                      state.permission !=
-                          MediaPermission.unsupported) ...<Widget>[
-                    const SizedBox(height: 12),
-                    _PermissionBanner(
-                      permission: state.permission,
-                      message: state.scanMessage,
-                    ),
-                  ],
-                  if (state.scanMessage != null &&
-                      !state.isScanning &&
-                      state.permission.canRead) ...<Widget>[
-                    const SizedBox(height: 10),
-                    Text(
-                      state.scanMessage!,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: context.textSecondary,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  if (folders.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 24),
-                      child: EmptyState(
-                        icon: Icons.video_library_outlined,
-                        title: state.isScanning ? '正在扫描视频…' : '还没有找到视频',
-                        message: state.permission == MediaPermission.unsupported
-                            ? '当前平台无法自动扫描系统相册，可以从文件中导入视频。'
-                            : '授权访问相册后即可自动建立文件夹列表，也可以手动导入视频。',
-                        actionLabel: '导入视频',
-                        onAction: () => _importVideos(context, ref),
-                      ),
-                    )
-                  else
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: Column(
-                        children: <Widget>[
-                          for (int i = 0; i < folders.length; i++) ...<Widget>[
-                            _FolderTile(
-                              folder: folders[i],
-                              subtitle:
-                                  '${folders[i].itemCount} 个视频 · ${formatBytes(folders[i].totalSize)}',
-                              dateLabel: _latestDate(state, folders[i].id),
-                              onTap: () =>
-                                  context.push('/folder/${folders[i].id}'),
-                            ),
-                            if (i != folders.length - 1)
-                              Divider(
-                                height: 1,
-                                indent: 68,
-                                color: context.dividerColor,
-                              ),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-              ),
+            child: IndexedStack(
+              index: _section,
+              children: <Widget>[
+                RefreshIndicator(
+                  onRefresh: () =>
+                      ref.read(libraryControllerProvider.notifier).scan(),
+                  color: AppColors.primary,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    children: <Widget>[
+                      _QuickActions(state: state),
+                      if (state.isScanning) ...<Widget>[
+                        const SizedBox(height: 12),
+                        _ScanningBanner(state: state),
+                      ],
+                      if (!state.permission.canRead &&
+                          state.permission !=
+                              MediaPermission.unsupported) ...<Widget>[
+                        const SizedBox(height: 12),
+                        _PermissionBanner(
+                          permission: state.permission,
+                          message: state.scanMessage,
+                        ),
+                      ],
+                      if (state.scanMessage != null &&
+                          !state.isScanning &&
+                          state.permission.canRead) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Text(
+                          state.scanMessage!,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      if (folders.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 24),
+                          child: EmptyState(
+                            icon: Icons.video_library_outlined,
+                            title: state.isScanning ? '正在扫描视频…' : '还没有找到视频',
+                            message:
+                                state.permission == MediaPermission.unsupported
+                                ? '当前平台无法自动扫描系统相册，可以从文件中导入视频。'
+                                : '授权访问相册后即可自动建立文件夹列表，也可以手动导入视频。',
+                            actionLabel: '导入视频',
+                            onAction: () => _importVideos(context, ref),
+                          ),
+                        )
+                      else
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: Column(
+                            children: <Widget>[
+                              for (
+                                int i = 0;
+                                i < folders.length;
+                                i++
+                              ) ...<Widget>[
+                                _FolderTile(
+                                  folder: folders[i],
+                                  subtitle:
+                                      '${folders[i].itemCount} 个视频 · ${formatBytes(folders[i].totalSize)}',
+                                  dateLabel: _latestDate(state, folders[i].id),
+                                  onTap: () =>
+                                      context.push('/folder/${folders[i].id}'),
+                                ),
+                                if (i != folders.length - 1)
+                                  Divider(
+                                    height: 1,
+                                    indent: 68,
+                                    color: context.dividerColor,
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const ComicShelfView(),
+              ],
             ),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _createComic() async {
+    final String? id = await promptCreateComic(context, ref);
+    if (id == null || !mounted) return;
+    context.push('/comics/$id/manage');
   }
 
   // ===== 数据计算与动作 =====
@@ -487,6 +525,96 @@ class _PermissionBanner extends ConsumerWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 「视频｜漫画」分区切换。
+class _LocalSectionSwitch extends StatelessWidget {
+  const _LocalSectionSwitch({required this.section, required this.onChanged});
+
+  final int section;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: context.cardColor,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: context.dividerColor, width: 0.8),
+        ),
+        child: Row(
+          children: <Widget>[
+            _SectionButton(
+              label: '视频',
+              icon: Icons.movie_outlined,
+              selected: section == 0,
+              onTap: () => onChanged(0),
+            ),
+            _SectionButton(
+              label: '漫画',
+              icon: Icons.auto_stories_outlined,
+              selected: section == 1,
+              onTap: () => onChanged(1),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionButton extends StatelessWidget {
+  const _SectionButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? context.softPrimary : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? AppColors.primary : context.textSecondary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected ? AppColors.primary : context.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

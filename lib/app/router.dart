@@ -30,6 +30,9 @@ import '../features/settings/presentation/info_pages.dart';
 import '../features/settings/presentation/library_settings_pages.dart';
 import '../features/settings/presentation/settings_pages.dart';
 import '../features/shell/presentation/home_shell.dart';
+import '../features/comics/presentation/comic_chapter_page.dart';
+import '../features/comics/presentation/comic_manage_page.dart';
+import '../features/comics/presentation/comic_reader_page.dart';
 import '../features/transfer/domain/transfer_models.dart';
 import '../features/transfer/presentation/select_files_page.dart';
 import '../features/transfer/presentation/transfer_receive_page.dart';
@@ -70,6 +73,26 @@ GoRouter buildRouter({String initialLocation = '/'}) {
       GoRoute(
         path: '/transfer/records',
         builder: (_, _) => const TransferRecordsPage(),
+      ),
+      GoRoute(
+        path: '/comics/:id/manage',
+        builder: (BuildContext context, GoRouterState state) =>
+            ComicManagePage(bookId: state.pathParameters['id']!),
+      ),
+      GoRoute(
+        path: '/comics/:id/chapter/:chapterId',
+        builder: (BuildContext context, GoRouterState state) =>
+            ComicChapterPage(
+              bookId: state.pathParameters['id']!,
+              chapterId: state.pathParameters['chapterId']!,
+            ),
+      ),
+      GoRoute(
+        path: '/comics/:id/read',
+        builder: (BuildContext context, GoRouterState state) => ComicReaderPage(
+          bookId: state.pathParameters['id']!,
+          chapterId: state.uri.queryParameters['chapter'],
+        ),
       ),
       GoRoute(
         path: '/folder/:id',

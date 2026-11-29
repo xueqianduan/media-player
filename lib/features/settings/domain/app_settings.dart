@@ -64,6 +64,7 @@ class AppSettings {
     this.danmakuOpacity = 0.8,
     this.danmakuFontScale = 1.0,
     this.danmakuSpeed = 1.0,
+    this.comicReaderTheme = 'cloudWhite',
   });
 
   /// 播放倍速：0.5x ~ 5.0x。
@@ -130,6 +131,10 @@ class AppSettings {
   /// 速度倍率：0.5 ~ 2.0，越大越快。
   final double danmakuSpeed;
 
+  /// 漫画阅读器主题：cloudWhite / iceBlue / warmPaper / softSlate。
+  /// 与 [themeMode] 独立，只作用于漫画阅读器。
+  final String comicReaderTheme;
+
   AppSettings copyWith({
     AppThemeMode? themeMode,
     double? defaultSpeed,
@@ -147,6 +152,7 @@ class AppSettings {
     double? danmakuOpacity,
     double? danmakuFontScale,
     double? danmakuSpeed,
+    String? comicReaderTheme,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -165,6 +171,7 @@ class AppSettings {
       danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
       danmakuFontScale: danmakuFontScale ?? this.danmakuFontScale,
       danmakuSpeed: danmakuSpeed ?? this.danmakuSpeed,
+      comicReaderTheme: comicReaderTheme ?? this.comicReaderTheme,
     );
   }
 
@@ -185,6 +192,7 @@ class AppSettings {
     'danmakuOpacity': danmakuOpacity,
     'danmakuFontScale': danmakuFontScale,
     'danmakuSpeed': danmakuSpeed,
+    'comicReaderTheme': comicReaderTheme,
   };
 
   static AppSettings fromJson(Map<String, dynamic> json) {
@@ -219,6 +227,8 @@ class AppSettings {
         0.5,
         2.0,
       ),
+      comicReaderTheme:
+          json['comicReaderTheme'] as String? ?? 'cloudWhite',
     );
   }
 }
