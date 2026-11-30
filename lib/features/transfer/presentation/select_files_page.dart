@@ -52,17 +52,26 @@ class SelectFilesPage extends StatefulWidget {
   State<SelectFilesPage> createState() => _SelectFilesPageState();
 }
 
-class _SelectFilesPageState extends State<SelectFilesPage> {
+class _SelectFilesPageState extends State<SelectFilesPage>
+    with WidgetsBindingObserver {
   TransferFileType _type = TransferFileType.video;
   bool _folderMode = false;
 
   AssetPathEntity? _folder;
   List<_FolderEntry> _folders = <_FolderEntry>[];
+  List<_FolderEntry> _albums = <_FolderEntry>[];
+  AssetPathEntity? _album;
   List<AssetEntity> _assets = <AssetEntity>[];
   final Map<String, int> _sizes = <String, int>{};
 
+  static const int _pageSize = 200;
+  int _page = 0;
+  bool _hasMore = true;
+  bool _loadingMore = false;
+
   bool _loading = false;
   bool _denied = false;
+  bool _limited = false;
   String? _error;
 
   final Map<String, TransferFile> _selected = <String, TransferFile>{};
@@ -76,6 +85,7 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     for (final TransferFile file in widget.initialFiles) {
       _selected[file.id] = file;
     }
@@ -88,16 +98,36 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
     }
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从系统设置改完权限回来时重新读取，已选文件保留。
+    if (state == AppLifecycleState.resumed && _limited) {
+      _load(preferredAlbumId: _album?.id);
+    }
+  }
+
   // ---------------------------------------------------------------- 数据加载
 
-  Future<void> _load() async {
+  Future<void> _load({String? preferredAlbumId}) async {
     setState(() {
       _loading = true;
       _error = null;
       _denied = false;
+      _limited = false;
       _folder = null;
       _folders = <_FolderEntry>[];
+      _albums = <_FolderEntry>[];
+      _album = null;
       _assets = <AssetEntity>[];
+      _page = 0;
+      _hasMore = true;
+      _loadingMore = false;
     });
 
     if (!_type.supportsFolders) {
@@ -107,7 +137,14 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
 
     try {
       final PermissionState permission =
-          await PhotoManager.requestPermissionExtend();
+          await PhotoManager.requestPermissionExtend(
+            requestOption: PermissionRequestOption(
+              androidPermission: AndroidPermission(
+                type: _requestType,
+                mediaLocation: false,
+              ),
+            ),
+          );
       if (!permission.hasAccess) {
         if (!mounted) return;
         setState(() {
@@ -116,6 +153,7 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
         });
         return;
       }
+      final bool limited = permission == PermissionState.limited;
 
       if (_folderMode) {
         final List<AssetPathEntity> paths = await PhotoManager.getAssetPathList(
@@ -131,6 +169,7 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
         if (!mounted) return;
         setState(() {
           _folders = folders;
+          _limited = limited;
           _loading = false;
         });
         return;
@@ -138,14 +177,41 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
 
       final List<AssetPathEntity> paths = await PhotoManager.getAssetPathList(
         type: _requestType,
-        onlyAll: true,
+        onlyAll: false,
       );
-      if (paths.isEmpty) {
-        if (!mounted) return;
+      final List<_FolderEntry> albums = <_FolderEntry>[];
+      for (final AssetPathEntity path in paths) {
+        final int count = await path.assetCountAsync;
+        if (count <= 0) continue;
+        albums.add(_FolderEntry(path: path, name: path.name, count: count));
+      }
+      // 「所有文件」固定排第一，其余保持系统顺序。
+      albums.sort((_FolderEntry a, _FolderEntry b) {
+        if (a.path.isAll) return -1;
+        if (b.path.isAll) return 1;
+        return 0;
+      });
+      if (!mounted) return;
+      setState(() {
+        _albums = albums;
+        _limited = limited;
+      });
+      if (albums.isEmpty) {
         setState(() => _loading = false);
         return;
       }
-      await _loadAssets(paths.first);
+      AssetPathEntity target = albums.first.path;
+      for (final _FolderEntry entry in albums) {
+        if (preferredAlbumId != null && entry.path.id == preferredAlbumId) {
+          target = entry.path;
+          break;
+        }
+        if (preferredAlbumId == null && entry.path.isAll) {
+          target = entry.path;
+          break;
+        }
+      }
+      await _loadAssets(target);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
@@ -166,17 +232,54 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
     }
   }
 
-  Future<void> _loadAssets(AssetPathEntity path) async {
-    final List<AssetEntity> assets = await path.getAssetListPaged(
-      page: 0,
-      size: 200,
-    );
-    if (!mounted) return;
-    setState(() {
-      _assets = assets;
-      _loading = false;
-    });
-    _resolveSizes(assets);
+  Future<void> _loadAssets(AssetPathEntity path, {bool reset = true}) async {
+    if (reset) {
+      setState(() {
+        _album = path;
+        _assets = <AssetEntity>[];
+        _page = 0;
+        _hasMore = true;
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
+      });
+    }
+    await _loadMore();
+  }
+
+  Future<void> _loadMore() async {
+    final AssetPathEntity? path = _album;
+    if (path == null || _loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final List<AssetEntity> batch = await path.getAssetListPaged(
+        page: _page,
+        size: _pageSize,
+      );
+      if (!mounted) return;
+      final Set<String> existing = <String>{
+        for (final AssetEntity asset in _assets) asset.id,
+      };
+      final List<AssetEntity> fresh = batch
+          .where((AssetEntity asset) => !existing.contains(asset.id))
+          .toList();
+      setState(() {
+        _assets = <AssetEntity>[..._assets, ...fresh];
+        _page += 1;
+        _hasMore = batch.length >= _pageSize;
+        _loading = false;
+        _loadingMore = false;
+      });
+      _resolveSizes(fresh);
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _hasMore = false;
+        if (_assets.isEmpty) _error = '$error';
+      });
+    }
   }
 
   /// 文件大小需要读实际文件，异步补齐，避免卡住列表首帧。
@@ -300,7 +403,7 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
         name: asset.title ?? '未命名文件',
         size: size,
         type: _type,
-        source: _folder?.name ?? '相册',
+        source: _folder?.name ?? _album?.name ?? '相册',
       );
     });
   }
@@ -340,7 +443,7 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
           name: asset.title ?? '未命名文件',
           size: size,
           type: _type,
-          source: _folder?.name ?? '相册',
+          source: _folder?.name ?? _album?.name ?? '相册',
         );
       });
     }
@@ -419,8 +522,10 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
             _buildHeader(context),
             if (!_shareMode) ...<Widget>[
               _buildTabs(context),
-              if (_type.supportsFolders && _folder == null)
+              if (_type.supportsFolders && _folder == null) ...<Widget>[
                 _buildFolderSwitch(context),
+                if (!_folderMode) _buildAlbumRow(context),
+              ],
             ],
             Expanded(
               child: _shareMode
@@ -661,7 +766,186 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
     );
   }
 
+  /// 当前媒体类型的相册切换入口。
+  Widget _buildAlbumRow(BuildContext context) {
+    int total = _assets.length;
+    for (final _FolderEntry entry in _albums) {
+      if (entry.path.id == _album?.id) {
+        total = entry.count;
+        break;
+      }
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: GestureDetector(
+        onTap: _showAlbumSheet,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: context.cardColor,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: context.dividerColor, width: 0.8),
+          ),
+          child: Row(
+            children: <Widget>[
+              const Icon(
+                Icons.photo_library_outlined,
+                size: 16,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  _album?.name ?? '所有${_type.label}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: context.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                '$total 个${_type.label}',
+                style: TextStyle(fontSize: 10.5, color: context.textSecondary),
+              ),
+              Icon(
+                Icons.arrow_drop_down_rounded,
+                size: 20,
+                color: context.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAlbumSheet() async {
+    if (_albums.isEmpty) return;
+    final AssetPathEntity? result = await showModalBottomSheet<AssetPathEntity>(
+      context: context,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.6,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const SheetHeader(title: '选择相册'),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _albums.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final _FolderEntry entry = _albums[index];
+                      final bool selected = entry.path.id == _album?.id;
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          entry.path.isAll
+                              ? Icons.photo_library_rounded
+                              : Icons.folder_rounded,
+                          size: 20,
+                          color: selected
+                              ? AppColors.primary
+                              : context.textSecondary,
+                        ),
+                        title: Text(
+                          entry.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: selected
+                                ? AppColors.primary
+                                : context.textPrimary,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${entry.count} 个${_type.label}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                        trailing: selected
+                            ? const Icon(
+                                Icons.check_rounded,
+                                size: 18,
+                                color: AppColors.primary,
+                              )
+                            : null,
+                        onTap: () => Navigator.of(sheetContext).pop(entry.path),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 6),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (result != null && result.id != _album?.id) {
+      await _loadAssets(result);
+    }
+  }
+
   Widget _buildBody(BuildContext context) {
+    if (!_limited) return _buildContent(context);
+    return Column(
+      children: <Widget>[
+        _buildLimitedBanner(context),
+        Expanded(child: _buildContent(context)),
+      ],
+    );
+  }
+
+  Widget _buildLimitedBanner(BuildContext context) {
+    return Container(
+      color: context.softPrimary,
+      padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+      child: Row(
+        children: <Widget>[
+          const Icon(
+            Icons.lock_outline_rounded,
+            size: 14,
+            color: AppColors.primary,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '当前仅能访问部分${_type.label}，可切换其他相册或去设置允许全部。',
+              style: TextStyle(
+                fontSize: 10.5,
+                height: 1.4,
+                color: context.textSecondary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => PhotoManager.openSetting(),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 32),
+            ),
+            child: const Text('去设置', style: TextStyle(fontSize: 11)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_loading) {
       return const Center(
         child: SizedBox(
@@ -773,50 +1057,66 @@ class _SelectFilesPageState extends State<SelectFilesPage> {
         onAction: _pickFromSystem,
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      itemCount: _assets.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (BuildContext context, int index) {
-        final AssetEntity asset = _assets[index];
-        final bool selected = _selected.containsKey(asset.id);
-        return AppCard(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          onTap: () => _toggleAsset(asset),
-          child: Row(
-            children: <Widget>[
-              _AssetThumb(asset: asset),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      asset.title ?? '未命名文件',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: context.textPrimary,
+    return Column(
+      children: <Widget>[
+        Expanded(
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (ScrollNotification notification) {
+              if (notification.metrics.extentAfter < 600) _loadMore();
+              return false;
+            },
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              itemCount: _assets.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (BuildContext context, int index) {
+                final AssetEntity asset = _assets[index];
+                final bool selected = _selected.containsKey(asset.id);
+                return AppCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  onTap: () => _toggleAsset(asset),
+                  child: Row(
+                    children: <Widget>[
+                      _AssetThumb(asset: asset),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              asset.title ?? '未命名文件',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              _subtitleFor(asset),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: context.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      _subtitleFor(asset),
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: context.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              _CheckMark(selected: selected),
-            ],
+                      _CheckMark(selected: selected),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
-        );
-      },
+        ),
+        if (_loadingMore) const LinearProgressIndicator(minHeight: 2),
+      ],
     );
   }
 
