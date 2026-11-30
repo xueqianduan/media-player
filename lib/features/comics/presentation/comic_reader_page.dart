@@ -224,6 +224,16 @@ class _ComicReaderPageState extends ConsumerState<ComicReaderPage>
     _verticalController = null;
     _disposeLongControllers();
     _buildPageController();
+    // 兜底：万一某个平台仍复用了旧的滚动位置，帧后把左右翻页校准到当前话的页码。
+    final String targetChapterId = target.id;
+    final int targetIndex = _index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _chapter?.id != targetChapterId) return;
+      final PageController? controller = _pageController;
+      if (controller == null || !controller.hasClients) return;
+      final double page = controller.page ?? targetIndex.toDouble();
+      if (page.round() != targetIndex) controller.jumpToPage(targetIndex);
+    });
     _switching = false;
   }
 
@@ -713,6 +723,12 @@ class _ComicReaderPageState extends ConsumerState<ComicReaderPage>
           }
         }
         return PageView.builder(
+          // 换话时必须换 key：PageView 复用 element 时会 absorb 旧的
+          // ScrollPosition，新 controller 的 initialPage 会被忽略，
+          // 导致新话从上一话的页码开始，而 _index 已经是新话的页码。
+          key: ValueKey<String>(
+            'h|${chapter.id}|${_book?.fitMode.name ?? 'contain'}',
+          ),
           controller: controller,
           itemCount: chapter.pages.length,
           onPageChanged: (int index) {
@@ -824,6 +840,8 @@ class _ComicReaderPageState extends ConsumerState<ComicReaderPage>
             return false;
           },
           child: ListView.builder(
+            // 与 PageView 同理：换话时重建滚动位置，initialScrollOffset 才生效。
+            key: ValueKey<String>('v|${chapter.id}'),
             controller: _verticalController,
             padding: EdgeInsets.zero,
             itemCount: chapter.pages.length,
