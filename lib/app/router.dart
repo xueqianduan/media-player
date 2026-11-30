@@ -31,6 +31,7 @@ import '../features/settings/presentation/library_settings_pages.dart';
 import '../features/settings/presentation/settings_pages.dart';
 import '../features/shell/presentation/home_shell.dart';
 import '../features/comics/presentation/comic_chapter_page.dart';
+import '../features/comics/presentation/comic_detail_page.dart';
 import '../features/comics/presentation/comic_manage_page.dart';
 import '../features/comics/presentation/comic_reader_page.dart';
 import '../features/transfer/domain/transfer_models.dart';
@@ -73,6 +74,11 @@ GoRouter buildRouter({String initialLocation = '/'}) {
       GoRoute(
         path: '/transfer/records',
         builder: (_, _) => const TransferRecordsPage(),
+      ),
+      GoRoute(
+        path: '/comics/:id',
+        builder: (BuildContext context, GoRouterState state) =>
+            ComicDetailPage(bookId: state.pathParameters['id']!),
       ),
       GoRoute(
         path: '/comics/:id/manage',

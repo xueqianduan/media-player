@@ -26,10 +26,25 @@ final Provider<ComicSourceBridge> comicSourceBridgeProvider =
 enum _ImportSource { gallery, directory }
 
 class _PickedBatch {
-  const _PickedBatch({required this.files, this.stagingPath});
+  const _PickedBatch({
+    required this.files,
+    this.stagingPath,
+    this.chapterId,
+    this.newChapterName,
+    this.skipConfirm = false,
+  });
 
   final List<ComicImportFile> files;
   final String? stagingPath;
+
+  /// 长按整本导入指定的目标话；为空表示当前话。
+  final String? chapterId;
+
+  /// 长按整本导入时新建的话名。
+  final String? newChapterName;
+
+  /// 整本导入跳过确认页。
+  final bool skipConfirm;
 }
 
 /// 新建漫画册并返回 id。
@@ -103,9 +118,25 @@ Future<int> importImagesIntoChapter(
 
   _PickedBatch? batch;
   if (source == _ImportSource.gallery) {
-    final List<ComicImportFile> files = await _pickFromGallery(context);
+    final ComicGalleryPickResult? result = await _pickFromGallery(
+      context,
+      ref,
+      bookId: bookId,
+      chapterId: chapterId,
+      chapterName: chapterName,
+    );
+    if (result == null || result.assets.isEmpty || !context.mounted) return 0;
+    final List<ComicImportFile> files = await _filesFromAssets(
+      context,
+      result.assets,
+    );
     if (files.isEmpty) return 0;
-    batch = _PickedBatch(files: files);
+    batch = _PickedBatch(
+      files: files,
+      chapterId: result.chapterId,
+      newChapterName: result.newChapterName,
+      skipConfirm: result.wholeAlbum,
+    );
   } else {
     batch = await _pickFromDirectory(context, ref);
   }
@@ -113,29 +144,62 @@ Future<int> importImagesIntoChapter(
   final _PickedBatch picked = batch;
   if (!context.mounted) return 0;
 
-  final List<ComicImportFile>? ordered = await Navigator.of(context)
-      .push<List<ComicImportFile>>(
-        MaterialPageRoute<List<ComicImportFile>>(
-          builder: (_) =>
-              ComicImportConfirmPage(files: picked.files, title: chapterName),
-        ),
-      );
-  if (ordered == null || ordered.isEmpty) {
-    await _cleanStaging(ref, picked.stagingPath);
-    return 0;
-  }
-  if (!context.mounted) {
-    await _cleanStaging(ref, picked.stagingPath);
-    return 0;
+  // 目标话：默认当前话；长按整本导入可指定其他话或新建。
+  String targetChapterId = chapterId;
+  String targetChapterName = chapterName;
+  if (picked.newChapterName != null) {
+    targetChapterName = picked.newChapterName!;
+  } else if (picked.chapterId != null && picked.chapterId != chapterId) {
+    targetChapterId = picked.chapterId!;
+    final ComicBook? book = ref
+        .read(comicsControllerProvider.notifier)
+        .bookById(bookId);
+    targetChapterName = book?.chapterById(targetChapterId)?.name ?? '所选话';
   }
 
+  List<ComicImportFile>? ordered;
+  if (!picked.skipConfirm) {
+    ordered = await Navigator.of(context).push<List<ComicImportFile>>(
+      MaterialPageRoute<List<ComicImportFile>>(
+        builder: (_) => ComicImportConfirmPage(
+          files: picked.files,
+          title: targetChapterName,
+        ),
+      ),
+    );
+    if (ordered == null || ordered.isEmpty) {
+      await _cleanStaging(ref, picked.stagingPath);
+      return 0;
+    }
+    if (!context.mounted) {
+      await _cleanStaging(ref, picked.stagingPath);
+      return 0;
+    }
+  }
+  final List<ComicImportFile> filesToImport = ordered ?? picked.files;
+  if (filesToImport.isEmpty) return 0;
+
   try {
+    if (picked.newChapterName != null) {
+      final String? created = ref
+          .read(comicsControllerProvider.notifier)
+          .addChapter(bookId, picked.newChapterName!);
+      if (created == null) {
+        if (context.mounted) showToast(context, '新建一话失败');
+        return 0;
+      }
+      targetChapterId = created;
+    }
     final List<ComicPage> pages = await _withProgress<List<ComicPage>>(
       context,
-      '正在导入 ${ordered.length} 张图片…',
+      '正在导入 ${filesToImport.length} 张图片…',
       () => ref
           .read(comicStorageProvider)
-          .importFiles(bookId: bookId, chapterId: chapterId, files: ordered),
+          .importFiles(
+            bookId: bookId,
+            chapterId: targetChapterId,
+            files: filesToImport,
+          ),
     );
     if (pages.isEmpty) {
       if (context.mounted) showToast(context, '没有导入成功的图片');
@@ -143,9 +207,17 @@ Future<int> importImagesIntoChapter(
     }
     final int added = ref
         .read(comicsControllerProvider.notifier)
-        .addPages(bookId, chapterId, pages);
+        .addPages(bookId, targetChapterId, pages);
     if (context.mounted) {
-      showToast(context, added > 0 ? '已加入 $added 页' : '这些图片已经在当前话中');
+      final bool otherChapter = targetChapterId != chapterId;
+      showToast(
+        context,
+        added > 0
+            ? (otherChapter
+                  ? '已加入「$targetChapterName」$added 页'
+                  : '已加入 $added 页')
+            : '这些图片已经在「$targetChapterName」中',
+      );
     }
     return added;
   } on Object catch (error) {
@@ -161,15 +233,41 @@ Future<void> _cleanStaging(WidgetRef ref, String? path) async {
   await ref.read(comicStorageProvider).deleteStagingDirectory(path);
 }
 
-Future<List<ComicImportFile>> _pickFromGallery(BuildContext context) async {
-  final List<AssetEntity>? assets = await Navigator.of(context)
-      .push<List<AssetEntity>>(
-        MaterialPageRoute<List<AssetEntity>>(
-          builder: (_) => const ComicGalleryPickerPage(),
-        ),
-      );
-  if (assets == null || assets.isEmpty) return const <ComicImportFile>[];
+Future<ComicGalleryPickResult?> _pickFromGallery(
+  BuildContext context,
+  WidgetRef ref, {
+  required String bookId,
+  required String chapterId,
+  required String chapterName,
+}) async {
+  final ComicBook? book = ref
+      .read(comicsControllerProvider.notifier)
+      .bookById(bookId);
+  if (book == null) return null;
+  final List<ComicGalleryChapterOption> chapters = <ComicGalleryChapterOption>[
+    for (final ComicChapter chapter in book.chapters)
+      ComicGalleryChapterOption(
+        id: chapter.id,
+        name: chapter.name,
+        pageCount: chapter.pages.length,
+      ),
+  ];
+  return Navigator.of(context).push<ComicGalleryPickResult>(
+    MaterialPageRoute<ComicGalleryPickResult>(
+      builder: (_) => ComicGalleryPickerPage(
+        bookName: book.name,
+        currentChapterId: chapterId,
+        currentChapterName: chapterName,
+        chapters: chapters,
+      ),
+    ),
+  );
+}
 
+Future<List<ComicImportFile>> _filesFromAssets(
+  BuildContext context,
+  List<AssetEntity> assets,
+) async {
   final List<ComicImportFile> files = <ComicImportFile>[];
   int failed = 0;
   for (final AssetEntity asset in assets) {

@@ -84,18 +84,10 @@ class _ComicCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final String? cover = book.coverPath;
-    final ComicChapter? resume = book.resumeChapter;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (resume == null || resume.pages.isEmpty) {
-          showToast(context, '这本漫画还没有图片，先添加一话');
-          context.push('/comics/${book.id}/manage');
-          return;
-        }
-        context.push('/comics/${book.id}/read?chapter=${resume.id}');
-      },
+      onTap: () => context.push('/comics/${book.id}'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
