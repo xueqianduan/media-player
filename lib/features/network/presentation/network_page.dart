@@ -246,39 +246,25 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
       backgroundColor: context.appBackground,
       body: SafeArea(
         bottom: false,
-        // 整页一个滚动视图：标题、登录、搜索、分段都随内容一起滚走。
+        // 顶部压缩为三层：页头账号胶囊、搜索栏、直播/视频分段。
         child: ListView(
           padding: const EdgeInsets.only(bottom: 28),
           children: <Widget>[
             PageHeader(
               title: '网络',
-              padding: const EdgeInsets.fromLTRB(16, 6, 8, 8),
-              actions: <Widget>[
-                TextButton.icon(
-                  onPressed: _showAddLinkDialog,
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.primary,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  icon: const Icon(Icons.add_rounded, size: 19),
-                  label: const Text('添加链接', style: TextStyle(fontSize: 13.5)),
-                ),
-              ],
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 2, 16, 12),
-              child: _BiliAccountCard(),
+              padding: const EdgeInsets.fromLTRB(16, 4, 10, 8),
+              actions: const <Widget>[_BiliAccountCapsule()],
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: _buildSearchBox(context),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: _buildSegment(context),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
@@ -296,39 +282,68 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
 
   // ===== 顶部区域：搜索框与分段切换 =====
   Widget _buildSearchBox(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (_isLive) {
-          _pickSource(LiveSourceSlot.picture);
-        } else {
-          _showAddLinkDialog();
-        }
-      },
-      child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: context.cardColor,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(
-            color: context.dividerColor.withValues(alpha: 0.6),
-          ),
-        ),
-        child: Row(
-          children: <Widget>[
-            Icon(Icons.search_rounded, size: 19, color: context.textSecondary),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Text(
-                _isLive ? '搜索直播间、主播或粘贴链接' : '粘贴 mp4 / m3u8 直链',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: context.textSecondary),
+    final Color plusBackground = context.textPrimary;
+    final Color plusForeground = context.isDark ? Colors.black : Colors.white;
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.only(left: 14, right: 5),
+      decoration: BoxDecoration(
+        color: context.cardColor,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: context.dividerColor.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (_isLive) {
+                  _pickSource(LiveSourceSlot.picture);
+                } else {
+                  _showAddLinkDialog();
+                }
+              },
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.search_rounded,
+                    size: 19,
+                    color: context.textSecondary,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      _isLive ? '搜索直播间、主播或粘贴链接' : '粘贴 mp4 / m3u8 直链',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: '添加链接',
+            child: GestureDetector(
+              onTap: _showAddLinkDialog,
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: plusBackground,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.add_rounded, size: 20, color: plusForeground),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1099,9 +1114,9 @@ class _RoomAvatar extends StatelessWidget {
   }
 }
 
-/// B 站账号模块：未登录显示游客与登录入口，已登录显示真实头像与用户名。
-class _BiliAccountCard extends ConsumerWidget {
-  const _BiliAccountCard();
+/// B 站账号胶囊：收进页头右侧，点击登录或管理账号。
+class _BiliAccountCapsule extends ConsumerWidget {
+  const _BiliAccountCapsule();
 
   Future<void> _manage(BuildContext context) async {
     final bool? switchAccount = await showBiliAccountSheet(context);
@@ -1116,95 +1131,49 @@ class _BiliAccountCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final BiliAccountState state = ref.watch(biliAccountProvider);
     final BiliAccount? account = state.account;
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
-      onTap: () =>
-          account == null ? showBiliLoginPage(context) : _manage(context),
-      child: Row(
-        children: <Widget>[
-          if (account == null)
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: context.softPrimary,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.person_rounded,
-                size: 22,
-                color: AppColors.primary,
-              ),
-            )
-          else
-            BiliAvatar(url: account.face, size: 42),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  account?.name ?? '游客',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: context.textPrimary,
+    final String label = account != null
+        ? 'B站已登录'
+        : (state.checking ? '检查中…' : '登录 B站');
+    return Material(
+      color: context.cardColor,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () =>
+            account == null ? showBiliLoginPage(context) : _manage(context),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(5, 3, 10, 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (account == null)
+                Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: context.softPrimary,
+                    shape: BoxShape.circle,
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  state.checking
-                      ? '正在检查账号状态…'
-                      : (state.error ??
-                            (account == null ? '登录后可尝试更高画质' : 'B站账号 · 已登录')),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: state.error != null
-                        ? const Color(0xFFE24B4A)
-                        : context.textSecondary,
+                  child: const Icon(
+                    Icons.person_rounded,
+                    size: 13,
+                    color: AppColors.primary,
                   ),
+                )
+              else
+                BiliAvatar(url: account.face, size: 22),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: context.textPrimary,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          if (account == null)
-            OutlinedButton(
-              onPressed: () => showBiliLoginPage(context),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.primary,
-                side: BorderSide(
-                  color: AppColors.primary.withValues(alpha: 0.4),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              child: const Text('登录 B站', style: TextStyle(fontSize: 11.5)),
-            )
-          else
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  '管理',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.primary),
-                ),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  size: 16,
-                  color: AppColors.primary,
-                ),
-              ],
-            ),
-        ],
+        ),
       ),
     );
   }
