@@ -1135,15 +1135,35 @@ class _AlbumCoverState extends State<_AlbumCover> {
   }
 }
 
-class _AssetThumb extends StatelessWidget {
+class _AssetThumb extends StatefulWidget {
   const _AssetThumb({required this.asset});
 
   final AssetEntity asset;
 
   @override
+  State<_AssetThumb> createState() => _AssetThumbState();
+}
+
+class _AssetThumbState extends State<_AssetThumb> {
+  late Future<Uint8List?> _future = _load();
+
+  Future<Uint8List?> _load() {
+    return widget.asset.thumbnailDataWithSize(const ThumbnailSize.square(320));
+  }
+
+  @override
+  void didUpdateWidget(covariant _AssetThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 列表复用 cell 时才重新取图；单纯选中重建沿用同一个 Future，避免闪烁。
+    if (oldWidget.asset.id != widget.asset.id) {
+      _future = _load();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<Uint8List?>(
-      future: asset.thumbnailDataWithSize(const ThumbnailSize.square(320)),
+      future: _future,
       builder: (BuildContext context, AsyncSnapshot<Uint8List?> snapshot) {
         final Uint8List? data = snapshot.data;
         if (data == null) {
@@ -1158,7 +1178,12 @@ class _AssetThumb extends StatelessWidget {
             ),
           );
         }
-        return Image.memory(data, fit: BoxFit.cover);
+        return Image.memory(
+          data,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
+        );
       },
     );
   }
@@ -1195,31 +1220,7 @@ class _SelectionPreviewPageState extends State<_SelectionPreviewPage> {
               itemCount: widget.assets.length,
               onPageChanged: (int index) => setState(() => _index = index),
               itemBuilder: (BuildContext context, int index) {
-                return Center(
-                  child: FutureBuilder<Uint8List?>(
-                    future: widget.assets[index].thumbnailDataWithSize(
-                      const ThumbnailSize(1080, 1600),
-                    ),
-                    builder:
-                        (
-                          BuildContext context,
-                          AsyncSnapshot<Uint8List?> snapshot,
-                        ) {
-                          final Uint8List? data = snapshot.data;
-                          if (data == null) {
-                            return const SizedBox(
-                              width: 24,
-                              height: 24,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white54,
-                              ),
-                            );
-                          }
-                          return Image.memory(data, fit: BoxFit.contain);
-                        },
-                  ),
-                );
+                return _PreviewImage(asset: widget.assets[index]);
               },
             ),
             Positioned(
@@ -1244,6 +1245,57 @@ class _SelectionPreviewPageState extends State<_SelectionPreviewPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PreviewImage extends StatefulWidget {
+  const _PreviewImage({required this.asset});
+
+  final AssetEntity asset;
+
+  @override
+  State<_PreviewImage> createState() => _PreviewImageState();
+}
+
+class _PreviewImageState extends State<_PreviewImage> {
+  late Future<Uint8List?> _future = _load();
+
+  Future<Uint8List?> _load() {
+    return widget.asset.thumbnailDataWithSize(const ThumbnailSize(1080, 1600));
+  }
+
+  @override
+  void didUpdateWidget(covariant _PreviewImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.asset.id != widget.asset.id) _future = _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: FutureBuilder<Uint8List?>(
+        future: _future,
+        builder: (BuildContext context, AsyncSnapshot<Uint8List?> snapshot) {
+          final Uint8List? data = snapshot.data;
+          if (data == null) {
+            return const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white54,
+              ),
+            );
+          }
+          return Image.memory(
+            data,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.low,
+          );
+        },
       ),
     );
   }

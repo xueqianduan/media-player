@@ -1406,10 +1406,29 @@ class _SegmentButton extends StatelessWidget {
   }
 }
 
-class _AssetThumb extends StatelessWidget {
+class _AssetThumb extends StatefulWidget {
   const _AssetThumb({required this.asset});
 
   final AssetEntity asset;
+
+  @override
+  State<_AssetThumb> createState() => _AssetThumbState();
+}
+
+class _AssetThumbState extends State<_AssetThumb> {
+  late Future<Uint8List?> _future = _load();
+
+  Future<Uint8List?> _load() {
+    return widget.asset.thumbnailDataWithSize(const ThumbnailSize.square(120));
+  }
+
+  @override
+  void didUpdateWidget(covariant _AssetThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.asset.id != widget.asset.id) {
+      _future = _load();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1418,11 +1437,11 @@ class _AssetThumb extends StatelessWidget {
       child: SizedBox(
         width: 42,
         height: 42,
-        child: FutureBuilder<Object?>(
-          future: asset.thumbnailDataWithSize(const ThumbnailSize.square(120)),
-          builder: (BuildContext context, AsyncSnapshot<Object?> snapshot) {
-            final Object? data = snapshot.data;
-            if (data is! List<int>) {
+        child: FutureBuilder<Uint8List?>(
+          future: _future,
+          builder: (BuildContext context, AsyncSnapshot<Uint8List?> snapshot) {
+            final Uint8List? data = snapshot.data;
+            if (data == null) {
               return Container(
                 color: context.softPrimary,
                 child: const Icon(
@@ -1432,7 +1451,12 @@ class _AssetThumb extends StatelessWidget {
                 ),
               );
             }
-            return Image.memory(Uint8List.fromList(data), fit: BoxFit.cover);
+            return Image.memory(
+              data,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.low,
+            );
           },
         ),
       ),
