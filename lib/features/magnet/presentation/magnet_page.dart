@@ -7,28 +7,15 @@ import 'package:flutter/services.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/ui_kit.dart';
 import '../data/magnet_api.dart';
+import 'magnet_connection_dialog.dart';
+import 'magnet_task_sheet.dart';
 
 const MethodChannel magnetChannel = MethodChannel('lumiplayer/magnet');
 
 List<MagnetJson> _files(MagnetJson job) =>
     (job['files'] as List<dynamic>? ?? const <dynamic>[]).cast<MagnetJson>();
 
-String _size(num? bytes) {
-  if (bytes == null) return '大小待解析';
-  if (bytes >= 1073741824) {
-    return '${(bytes / 1073741824).toStringAsFixed(2)} GB';
-  }
-  if (bytes >= 1048576) return '${(bytes / 1048576).toStringAsFixed(1)} MB';
-  if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  return '$bytes B';
-}
-
 String _basename(String name) => name.split('/').last;
-
-bool _video(MagnetJson file) => RegExp(
-  r'\.(mp4|mkv|webm|mov|avi|ts|m4v|flv|wmv|mpeg|mpg)$',
-  caseSensitive: false,
-).hasMatch(file['name'] as String);
 
 class MagnetPage extends StatefulWidget {
   const MagnetPage({
@@ -120,9 +107,9 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
 
   Future<bool> _configure() async {
     final MagnetConnection? current = _api?.connection;
-    final MagnetConnection? connection = await showDialog<MagnetConnection>(
-      context: context,
-      builder: (_) => _ConnectionDialog(current: current),
+    final MagnetConnection? connection = await showMagnetConnectionDialog(
+      context,
+      current: current,
     );
     if (!mounted || connection == null) return false;
     await connection.save();
@@ -240,14 +227,9 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
     try {
       if (_api == null && !await _configure()) return;
       if (!mounted || _api == null) return;
-      final MagnetJson? job = await showModalBottomSheet<MagnetJson>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (_) => FractionallySizedBox(
-          heightFactor: .88,
-          child: _PreviewSheet(api: _api!, magnet: magnet),
-        ),
+      final MagnetJson? job = await showMagnetTaskSheet(
+        context,
+        magnet: magnet,
       );
       if (!mounted || job == null) return;
       if (Platform.isAndroid && job['destination'] == 'phone') {
@@ -462,326 +444,6 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
               style: TextStyle(color: context.textSecondary, fontSize: 12),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _ConnectionDialog extends StatefulWidget {
-  const _ConnectionDialog({this.current});
-  final MagnetConnection? current;
-
-  @override
-  State<_ConnectionDialog> createState() => _ConnectionDialogState();
-}
-
-class _ConnectionDialogState extends State<_ConnectionDialog> {
-  late final TextEditingController _address;
-  late final TextEditingController _token;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _address = TextEditingController(
-      text: widget.current?.origin.toString() ?? defaultMagnetServer,
-    );
-    _token = TextEditingController(text: widget.current?.token);
-  }
-
-  @override
-  void dispose() {
-    _address.dispose();
-    _token.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('磁力服务器'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          TextField(
-            controller: _address,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(labelText: 'HTTPS 地址'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _token,
-            keyboardType: TextInputType.text,
-            obscureText: false,
-            autocorrect: false,
-            enableSuggestions: true,
-            enableInteractiveSelection: true,
-            textCapitalization: TextCapitalization.none,
-            minLines: 1,
-            maxLines: 2,
-            decoration: InputDecoration(labelText: '访问令牌', errorText: _error),
-          ),
-        ],
-      ),
-    ),
-    actions: <Widget>[
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () {
-          try {
-            Navigator.pop(
-              context,
-              MagnetConnection(_address.text, _token.text),
-            );
-          } catch (error) {
-            setState(() => _error = error.toString());
-          }
-        },
-        child: const Text('保存'),
-      ),
-    ],
-  );
-}
-
-class _PreviewSheet extends StatefulWidget {
-  const _PreviewSheet({required this.api, required this.magnet});
-  final MagnetApi api;
-  final String magnet;
-
-  @override
-  State<_PreviewSheet> createState() => _PreviewSheetState();
-}
-
-class _PreviewSheetState extends State<_PreviewSheet> {
-  MagnetJson? _manifest;
-  Set<int> _selected = <int>{};
-  String _destination = 'drive';
-  String? _error;
-  bool _submitting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_resolve());
-  }
-
-  Future<void> _resolve() async {
-    try {
-      setState(() => _error = null);
-      MagnetJson manifest = await widget.api.startPreview(widget.magnet);
-      while (mounted && manifest['state'] == 'resolving') {
-        await Future<void>.delayed(const Duration(seconds: 2));
-        if (!mounted) return;
-        manifest = await widget.api.preview(manifest['id'] as String);
-      }
-      if (!mounted) return;
-      if (manifest['state'] != 'ready') {
-        setState(() => _error = manifest['error'] as String? ?? '资源解析失败');
-        return;
-      }
-      final List<MagnetJson> files = _files(manifest);
-      final List<MagnetJson> videos = files.where(_video).toList();
-      setState(() {
-        _manifest = manifest;
-        _selected = (videos.isEmpty ? files : videos)
-            .map((MagnetJson file) => file['index'] as int)
-            .toSet();
-      });
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    }
-  }
-
-  Future<void> _submit() async {
-    setState(() {
-      _submitting = true;
-      _error = null;
-    });
-    try {
-      final MagnetJson job = await widget.api.submit(
-        _manifest!['id'] as String,
-        _selected,
-        _destination,
-      );
-      if (mounted) Navigator.pop(context, job);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _submitting = false;
-          _error = error.toString();
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final List<MagnetJson> files = _manifest == null
-        ? <MagnetJson>[]
-        : _files(_manifest!);
-    final int selectedBytes = files
-        .where((MagnetJson file) => _selected.contains(file['index']))
-        .fold<int>(
-          0,
-          (int count, MagnetJson file) => count + (file['size'] as int),
-        );
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '添加磁力任务',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            if (_manifest != null) ...<Widget>[
-              Text(
-                _manifest!['title'] as String,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '已选 ${_selected.length}/${files.length} · ${_size(selectedBytes)}',
-                      style: TextStyle(
-                        color: context.textSecondary,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  if (files.any(_video))
-                    TextButton(
-                      onPressed: () => setState(
-                        () => _selected = files
-                            .where(_video)
-                            .map((MagnetJson file) => file['index'] as int)
-                            .toSet(),
-                      ),
-                      child: const Text('仅视频'),
-                    ),
-                  TextButton(
-                    onPressed: () => setState(
-                      () => _selected = _selected.length == files.length
-                          ? <int>{}
-                          : files
-                                .map((MagnetJson file) => file['index'] as int)
-                                .toSet(),
-                    ),
-                    child: Text(_selected.length == files.length ? '清空' : '全选'),
-                  ),
-                ],
-              ),
-            ],
-            Expanded(
-              child: _manifest == null
-                  ? Center(
-                      child: _error == null
-                          ? const Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                CircularProgressIndicator(),
-                                SizedBox(height: 16),
-                                Text('VPS 正在解析磁力资源'),
-                              ],
-                            )
-                          : Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Text(_error!, textAlign: TextAlign.center),
-                                TextButton(
-                                  onPressed: _resolve,
-                                  child: const Text('重试解析'),
-                                ),
-                              ],
-                            ),
-                    )
-                  : ListView.builder(
-                      itemCount: files.length,
-                      itemBuilder: (_, int index) {
-                        final MagnetJson file = files[index];
-                        final int id = file['index'] as int;
-                        return CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          secondary: Icon(
-                            _video(file)
-                                ? Icons.video_file_outlined
-                                : Icons.insert_drive_file_outlined,
-                            color: AppColors.primary,
-                          ),
-                          title: Text(
-                            file['name'] as String,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(_size(file['size'] as int)),
-                          value: _selected.contains(id),
-                          onChanged: (bool? checked) => setState(() {
-                            if (checked == true) {
-                              _selected.add(id);
-                            } else {
-                              _selected.remove(id);
-                            }
-                          }),
-                        );
-                      },
-                    ),
-            ),
-            if (_manifest != null) ...<Widget>[
-              if (Platform.isAndroid)
-                SegmentedButton<String>(
-                  segments: const <ButtonSegment<String>>[
-                    ButtonSegment<String>(
-                      value: 'phone',
-                      label: Text('下载到手机'),
-                      icon: Icon(Icons.phone_android),
-                    ),
-                    ButtonSegment<String>(
-                      value: 'drive',
-                      label: Text('Google Drive'),
-                      icon: Icon(Icons.cloud_outlined),
-                    ),
-                  ],
-                  selected: <String>{_destination},
-                  onSelectionChanged: _submitting
-                      ? null
-                      : (Set<String> values) =>
-                            setState(() => _destination = values.single),
-                ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 10),
-              FilledButton(
-                onPressed: _selected.isEmpty || _submitting ? null : _submit,
-                child: Text(_submitting ? '正在提交…' : '开始下载'),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }

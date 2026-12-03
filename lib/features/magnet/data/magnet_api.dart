@@ -85,7 +85,7 @@ class MagnetApi {
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10);
 
-  Uri _uri(String path) => connection.origin.replace(path: path);
+  Uri _uri(String path) => connection.origin.resolve(path);
 
   Future<dynamic> _request(
     String method,
@@ -160,6 +160,45 @@ class MagnetApi {
 
   Uri fileUrl(String jobId, int index) =>
       _uri('/magnet/jobs/$jobId/files/$index');
+
+  /// 任务详情：含单文件清单与实时上传字段。
+  Future<MagnetJson> job(String jobId) async =>
+      await _request('GET', '/magnet/jobs/$jobId') as MagnetJson;
+
+  /// 播放器串流地址（复用完整 PlayerPage / 轻量播放页）。
+  Uri streamUrl(String jobId, int index) =>
+      _uri('/magnet/jobs/$jobId/files/$index/stream');
+
+  /// 直连 VPS 的鉴权头，交给远端播放器使用。
+  Map<String, String> authHeaders() => <String, String>{
+    HttpHeaders.authorizationHeader: 'Bearer ${connection.token}',
+  };
+
+  /// Google Drive 空间与连接状态。
+  Future<MagnetJson> driveAbout({bool refresh = false}) async =>
+      await _request('GET', '/magnet/drive/about${refresh ? '?refresh=1' : ''}')
+          as MagnetJson;
+
+  /// 云库片单：view = recent / folders / all。
+  Future<MagnetJson> driveItems({
+    String view = 'recent',
+    String path = '',
+    bool refresh = false,
+  }) async {
+    final Map<String, String> query = <String, String>{
+      'view': view,
+      if (path.isNotEmpty) 'path': path,
+      if (refresh) 'refresh': '1',
+    };
+    final String suffix = Uri(queryParameters: query).query;
+    return await _request('GET', '/magnet/drive/items?$suffix') as MagnetJson;
+  }
+
+  /// 云库视频串流地址。
+  Uri driveStreamUrl(String relativePath) => _uri(
+    '/magnet/drive/stream'
+    '?path=${Uri.encodeQueryComponent(relativePath)}',
+  );
 
   void close() => _client.close(force: true);
 }

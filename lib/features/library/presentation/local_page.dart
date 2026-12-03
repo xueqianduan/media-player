@@ -20,7 +20,9 @@ import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/ui_kit.dart';
 import '../../settings/application/settings_controller.dart';
 import '../application/library_controller.dart';
+import '../application/video_section_controller.dart';
 import '../domain/models.dart';
+import 'cloud_library_view.dart';
 import 'import_action.dart';
 import 'video_actions.dart';
 import 'widgets/media_selection.dart';
@@ -34,11 +36,10 @@ class VideoPage extends ConsumerStatefulWidget {
 }
 
 class _VideoPageState extends ConsumerState<VideoPage> {
-  int _section = 0;
-
   @override
   Widget build(BuildContext context) {
     final LibraryState state = ref.watch(libraryControllerProvider);
+    final int section = ref.watch(videoSectionProvider);
     final SettingsController settings = ref.read(
       settingsControllerProvider.notifier,
     );
@@ -66,12 +67,13 @@ class _VideoPageState extends ConsumerState<VideoPage> {
             ],
           ),
           _VideoSectionSwitch(
-            section: _section,
-            onChanged: (int value) => setState(() => _section = value),
+            section: section,
+            onChanged: (int value) =>
+                ref.read(videoSectionProvider.notifier).select(value),
           ),
           Expanded(
             child: IndexedStack(
-              index: _section,
+              index: section,
               children: <Widget>[
                 RefreshIndicator(
                   onRefresh: () =>
@@ -79,7 +81,7 @@ class _VideoPageState extends ConsumerState<VideoPage> {
                   color: AppColors.primary,
                   child: _buildLocal(context, state),
                 ),
-                _buildCloud(context),
+                CloudLibraryView(active: section == 1),
               ],
             ),
           ),
@@ -155,114 +157,6 @@ class _VideoPageState extends ConsumerState<VideoPage> {
               ],
             ),
           ),
-      ],
-    );
-  }
-
-  Widget _buildCloud(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-      children: <Widget>[
-        Container(
-          padding: const EdgeInsets.fromLTRB(18, 20, 18, 20),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: <Color>[
-                AppColors.primary.withValues(alpha: 0.18),
-                AppColors.primary.withValues(alpha: 0.06),
-              ],
-            ),
-            border: Border.all(
-              color: AppColors.primary.withValues(alpha: 0.16),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  const Icon(
-                    Icons.cloud_queue_rounded,
-                    size: 26,
-                    color: AppColors.primary,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '5 TB 云片库',
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: context.textPrimary,
-                    ),
-                  ),
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: context.cardColor,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '未连接',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: context.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '预留 Google Drive 接入位：接入后可直接浏览云端片库并串流播放，'
-                '本地索引与播放进度保持独立。',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.6,
-                  color: context.textSecondary,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        AppCard(
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-          child: Column(
-            children: <Widget>[
-              _CloudFeature(
-                icon: Icons.play_circle_outline_rounded,
-                title: '云端直连播放',
-                subtitle: '不下载也能起播，按需缓存',
-              ),
-              Divider(height: 1, color: context.dividerColor),
-              _CloudFeature(
-                icon: Icons.devices_rounded,
-                title: '多端同步',
-                subtitle: '手机、平板共用一份观看进度',
-              ),
-              Divider(height: 1, color: context.dividerColor),
-              _CloudFeature(
-                icon: Icons.download_for_offline_outlined,
-                title: '离线缓存',
-                subtitle: '常用片单提前下载到本机',
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        Center(
-          child: Text(
-            '云库将在后续版本开放，当前不影响本机使用。',
-            style: TextStyle(fontSize: 10.5, color: context.textSecondary),
-          ),
-        ),
       ],
     );
   }
@@ -589,55 +483,6 @@ class _VideoThumbState extends ConsumerState<_VideoThumb> {
           ),
         );
       },
-    );
-  }
-}
-
-class _CloudFeature extends StatelessWidget {
-  const _CloudFeature({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: <Widget>[
-          Icon(icon, size: 20, color: context.textSecondary),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: context.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: context.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

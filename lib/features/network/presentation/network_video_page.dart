@@ -19,9 +19,16 @@ import '../domain/live_models.dart';
 
 /// 网络视频直链播放页（mp4 / m3u8 等）。
 class NetworkVideoPage extends StatefulWidget {
-  const NetworkVideoPage({super.key, required this.video});
+  const NetworkVideoPage({
+    super.key,
+    required this.video,
+    this.httpHeaders = const <String, String>{},
+  });
 
   final NetworkVideo video;
+
+  /// 远端串流所需的请求头（云库 Bearer 鉴权）。
+  final Map<String, String> httpHeaders;
 
   @override
   State<NetworkVideoPage> createState() => _NetworkVideoPageState();
@@ -69,7 +76,10 @@ class _NetworkVideoPageState extends State<NetworkVideoPage> {
 
   Future<void> _open() async {
     try {
-      await _player.open(Media(widget.video.url), play: true);
+      await _player.open(
+        Media(widget.video.url, httpHeaders: widget.httpHeaders),
+        play: true,
+      );
     } on Object catch (error) {
       if (mounted) setState(() => _error = '$error');
     }

@@ -7,6 +7,7 @@
 // -------------------------------------------------------------------------
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/providers.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../library/application/library_controller.dart';
+import '../../library/application/video_section_controller.dart';
 import '../../library/data/media_scanner.dart';
 import '../../library/domain/models.dart';
 import '../../discover/presentation/discover_page.dart';
@@ -22,6 +24,7 @@ import '../../library/presentation/local_page.dart';
 import '../../music/presentation/music_page.dart';
 import '../../magnet/data/magnet_api.dart';
 import '../../magnet/presentation/magnet_page.dart';
+import '../../magnet/presentation/magnet_task_sheet.dart';
 import '../../profile/presentation/profile_page.dart';
 import '../../settings/application/settings_controller.dart';
 
@@ -77,6 +80,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
       if (!mounted) return;
       if (incoming == null &&
           ref.read(settingsControllerProvider).showMagnetEntry) {
+        // 从后台切回时窗口可能还没拿到焦点，短暂延迟再读剪贴板。
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!mounted) return;
         final ClipboardData? clipboard = await Clipboard.getData(
           Clipboard.kTextPlain,
         );
@@ -86,13 +92,32 @@ class _HomeShellState extends ConsumerState<HomeShell>
         await markMagnetClipboard(incoming);
       }
       if (!mounted || incoming == null) return;
-      final String link = incoming;
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => Scaffold(
-            backgroundColor: context.appBackground,
-            body: SafeArea(child: MagnetPage(initialMagnet: link)),
+      final MagnetJson? job = await showMagnetTaskSheet(
+        context,
+        magnet: incoming,
+      );
+      if (!mounted || job == null) return;
+      if (Platform.isAndroid && job['destination'] == 'phone') {
+        await magnetChannel.invokeMethod<void>('trackJob', <String, String>{
+          'id': job['id'] as String,
+        });
+        if (!mounted) return;
+      }
+      final bool drive = job['destination'] != 'phone';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            drive ? '已加入云端离线任务，完成后可在「视频 · 云库」观看' : '已加入离线队列，完成后自动保存到本机',
           ),
+          action: drive
+              ? SnackBarAction(
+                  label: '查看',
+                  onPressed: () {
+                    ref.read(navTabProvider.notifier).select(0);
+                    ref.read(videoSectionProvider.notifier).select(1);
+                  },
+                )
+              : null,
         ),
       );
     } on PlatformException {
