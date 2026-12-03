@@ -43,11 +43,25 @@ RestartSec=3
 WantedBy=default.target
 UNIT
 
+cat > "$unit_dir/lumiplayer-magnet-rclone.service" <<'UNIT'
+[Unit]
+Description=LumiPlayer loopback rclone Drive HTTP server
+
+[Service]
+# 与 magnet_jobs.py 的 --drive-library 保持一致；默认服务磁力离线根目录。
+ExecStart=/usr/bin/rclone serve http gdrive:LumiPlayer-Jobs --addr 127.0.0.1:8788 --read-only --vfs-cache-mode minimal --dir-cache-time 5m
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+
 cat > "$unit_dir/lumiplayer-magnet.service" <<'UNIT'
 [Unit]
 Description=LumiPlayer magnet task API and Drive worker
-Wants=lumiplayer-magnet-qbt.service
-After=lumiplayer-magnet-qbt.service
+Wants=lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service
+After=lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service
 
 [Service]
 ExecStart=/usr/bin/python3 %h/.local/share/lumiplayer-magnet/magnet_jobs.py
@@ -68,5 +82,5 @@ for attempt in {1..20}; do
     sleep 0.25
 done
 systemctl --user daemon-reload
-systemctl --user enable lumiplayer-magnet-qbt.service lumiplayer-magnet.service
-systemctl --user restart lumiplayer-magnet-qbt.service lumiplayer-magnet.service
+systemctl --user enable lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service lumiplayer-magnet.service
+systemctl --user restart lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service lumiplayer-magnet.service

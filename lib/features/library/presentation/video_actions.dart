@@ -79,6 +79,7 @@ class PlayerArgs {
     this.title,
     this.repeatMode = RepeatMode.sequential,
     this.startPositionMs,
+    this.remoteItems = const <RemotePlaybackItem>[],
   });
 
   final List<String> mediaIds;
@@ -88,6 +89,84 @@ class PlayerArgs {
 
   /// 指定起播位置（毫秒）；为空时按观看记录续播。
   final int? startPositionMs;
+
+  /// 远端串流队列（磁力任务 / 云库）；非空时用 [mediaIds] 对应它们的 id。
+  final List<RemotePlaybackItem> remoteItems;
+}
+
+/// 远端串流条目：直接交给播放器，不进入本地媒体库。
+class RemotePlaybackItem {
+  const RemotePlaybackItem({
+    required this.id,
+    required this.title,
+    required this.url,
+    this.httpHeaders = const <String, String>{},
+    this.sizeBytes,
+    this.isStreamingPartial = false,
+    this.progressLoader,
+  });
+
+  final String id;
+  final String title;
+  final String url;
+  final Map<String, String> httpHeaders;
+  final int? sizeBytes;
+
+  /// 正在下载、允许边下边播。
+  final bool isStreamingPartial;
+
+  /// 返回 0~1 的可播进度；null 表示服务端暂未给出。
+  final Future<double?> Function()? progressLoader;
+
+  /// 播放器内部使用的虚拟媒体项，不写入媒体库。
+  MediaItem toMediaItem() {
+    final String name = title.trim().isEmpty ? '云端视频' : title.trim();
+    final String lower = name.toLowerCase();
+    final String mime = lower.endsWith('.mp4') || lower.endsWith('.m4v')
+        ? 'video/mp4'
+        : lower.endsWith('.webm')
+        ? 'video/webm'
+        : lower.endsWith('.ts')
+        ? 'video/mp2t'
+        : 'video/x-matroska';
+    final DateTime now = DateTime.now();
+    return MediaItem(
+      id: id,
+      folderId: 'remote',
+      sourceType: MediaSourceType.imported,
+      sourceId: id,
+      sourceLocator: url,
+      displayName: name,
+      originalName: name,
+      mimeType: mime,
+      durationMs: 0,
+      width: 0,
+      height: 0,
+      fileSize: sizeBytes ?? 0,
+      createdAt: now,
+      updatedAt: now,
+    );
+  }
+}
+
+/// 打开远端串流队列（磁力 / 云库），复用完整播放器控制台。
+void openRemotePlayer(
+  BuildContext context, {
+  required List<RemotePlaybackItem> items,
+  int index = 0,
+  String? title,
+}) {
+  if (items.isEmpty) return;
+  final int safe = index.clamp(0, items.length - 1);
+  context.push(
+    '/player',
+    extra: PlayerArgs(
+      mediaIds: items.map((RemotePlaybackItem item) => item.id).toList(),
+      startIndex: safe,
+      title: title ?? items[safe].title,
+      remoteItems: items,
+    ),
+  );
 }
 
 // ===== 排序面板 =====

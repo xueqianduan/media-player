@@ -79,6 +79,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool _lockIconVisible = false;
   Timer? _lockIconTimer;
   bool _sharing = false;
+  // 远端串流（磁力 / 云库）：可播缓冲与轮询
+  Timer? _streamTimer;
+  RemotePlaybackItem? _streamItem;
+  double? _readyRatio;
+  late final Map<String, RemotePlaybackItem> _remoteById;
+  late final Map<String, MediaItem> _mediaById;
 
   @override
   // ===== 生命周期与初始化 =====
@@ -98,7 +104,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       libraryControllerProvider.notifier,
     );
     final resolver = ref.read(mediaResolverProvider);
-    final MediaItem? first = _itemFor(widget.args.startIndex, library);
+    _remoteById = <String, RemotePlaybackItem>{
+      for (final RemotePlaybackItem item in widget.args.remoteItems)
+        item.id: item,
+    };
+    _mediaById = <String, MediaItem>{
+      ...library.mediaById,
+      for (final RemotePlaybackItem item in widget.args.remoteItems)
+        item.id: item.toMediaItem(),
+    };
+    final MediaItem? first = _itemFor(widget.args.startIndex);
     if (first == null) {
       _session = PlaybackSession(
         engine: _FailedEngine(),
@@ -123,8 +138,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         startIndex: widget.args.startIndex,
         repeatMode: widget.args.repeatMode,
       ),
-      mediaById: library.mediaById,
-      resolveSource: (MediaItem item) => resolver.resolve(item),
+      mediaById: _mediaById,
+      resolveSource: (MediaItem item) async {
+        final RemotePlaybackItem? remote = _remoteById[item.id];
+        if (remote != null) return remote.url;
+        return resolver.resolve(item);
+      },
+      httpHeadersFor: (MediaItem item) =>
+          _remoteById[item.id]?.httpHeaders ?? const <String, String>{},
+      openTimeout: _remoteById.isEmpty
+          ? const Duration(seconds: 10)
+          : const Duration(seconds: 30),
       onSaveProgress:
           ({
             required String mediaId,
@@ -132,6 +156,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             required int durationMs,
             required bool completed,
           }) {
+            // 远端串流不写入本地媒体库，避免产生指向不存在媒体的观看记录。
+            if (_remoteById.containsKey(mediaId)) return;
             libraryController.saveProgress(
               mediaId: mediaId,
               positionMs: positionMs,
@@ -140,8 +166,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               speed: _speedToPersist,
             );
           },
-      readTrackPreference: (String mediaId) =>
-          libraryController.trackPreferenceOf(mediaId),
+      readTrackPreference: (String mediaId) => _remoteById.containsKey(mediaId)
+          ? null
+          : libraryController.trackPreferenceOf(mediaId),
       saveTrackPreference:
           ({
             required String mediaId,
@@ -150,6 +177,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             required String audioMode,
             required String? audioTrackId,
           }) {
+            if (_remoteById.containsKey(mediaId)) return;
             libraryController.saveTrackPreference(
               mediaId: mediaId,
               subtitleMode: subtitleMode,
@@ -163,9 +191,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     // 首帧即绑定当前视频，避免在 post-frame 打开前渲染错误页。
     _session.currentMediaId.value = first.id;
     _session.currentMediaId.addListener(_resetVideoZoom);
+    _session.currentMediaId.addListener(_syncStreamWatching);
     _session.repeatMode.value = widget.args.repeatMode;
     _session.playing.addListener(_syncWakelock);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _prepareAndStart());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _prepareAndStart();
+      _syncStreamWatching();
+    });
     _scheduleHide();
   }
 
@@ -195,10 +227,55 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
-  MediaItem? _itemFor(int index, LibraryState library) {
+  MediaItem? _itemFor(int index) {
     if (widget.args.mediaIds.isEmpty) return null;
     final int safe = index.clamp(0, widget.args.mediaIds.length - 1);
-    return library.mediaById[widget.args.mediaIds[safe]];
+    return _mediaById[widget.args.mediaIds[safe]];
+  }
+
+  bool get _remoteMode => _remoteById.isNotEmpty;
+
+  /// 当前条目是否支持边下边播，并按 3 秒轮询可播区间。
+  void _syncStreamWatching() {
+    _streamTimer?.cancel();
+    _streamTimer = null;
+    final String? id = _session.currentMediaId.value;
+    final RemotePlaybackItem? item = id == null ? null : _remoteById[id];
+    final bool partial =
+        item != null && item.isStreamingPartial && item.progressLoader != null;
+    final bool sameItem = _streamItem?.id == item?.id;
+    if (mounted) {
+      setState(() {
+        _streamItem = partial ? item : null;
+        _readyRatio = partial && sameItem ? _readyRatio : null;
+      });
+    } else {
+      _streamItem = partial ? item : null;
+      _readyRatio = partial && sameItem ? _readyRatio : null;
+    }
+    if (!partial) return;
+    unawaited(_pollStream());
+    _streamTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => unawaited(_pollStream()),
+    );
+  }
+
+  Future<void> _pollStream() async {
+    final RemotePlaybackItem? item = _streamItem;
+    final Future<double?> Function()? loader = item?.progressLoader;
+    if (item == null || loader == null) return;
+    try {
+      final double? ratio = await loader();
+      if (!mounted || _streamItem?.id != item.id) return;
+      setState(() => _readyRatio = ratio?.clamp(0.0, 1.0));
+      if (ratio != null && ratio >= 1) {
+        _streamTimer?.cancel();
+        _streamTimer = null;
+      }
+    } on Object {
+      // 轮询失败沿用上一次的可播区间，不打断播放。
+    }
   }
 
   Future<void> _prepareAndStart() async {
@@ -495,6 +572,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       DeviceOrientation.portraitUp,
     ]);
     _session.currentMediaId.removeListener(_resetVideoZoom);
+    _session.currentMediaId.removeListener(_syncStreamWatching);
+    _streamTimer?.cancel();
     _session.dispose();
     super.dispose();
   }
@@ -1433,9 +1512,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Widget _buildQueuePanel() {
     final List<String> order = _session.queue.order;
-    final Map<String, MediaItem> media = ref
-        .read(libraryControllerProvider)
-        .mediaById;
+    final Map<String, MediaItem> media = _mediaById;
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 6, 14, 20),
       child: Column(
@@ -1952,15 +2029,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               ],
             ),
           ),
-          IconButton(
-            tooltip: '分享视频',
-            onPressed: _shareCurrent,
-            icon: const Icon(
-              Icons.share_rounded,
-              color: Colors.white,
-              size: 20,
+          if (!_remoteMode)
+            IconButton(
+              tooltip: '分享视频',
+              onPressed: _shareCurrent,
+              icon: const Icon(
+                Icons.share_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
             ),
-          ),
           IconButton(
             tooltip: '更多设置',
             onPressed: _showMoreSheet,
@@ -1986,6 +2064,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             final double currentMs =
                 _dragPositionMs ?? position.inMilliseconds.toDouble();
             final double safe = total <= 0 ? 0 : currentMs.clamp(0, total);
+            final double? ready = _streamItem == null ? null : _readyRatio;
             // 进度条左右两侧显示时间：左侧已播放，右侧总时长。
             return Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -2003,34 +2082,73 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   ),
                 ),
                 Expanded(
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 2.5,
-                      activeTrackColor: AppColors.primary,
-                      inactiveTrackColor: Colors.white24,
-                      thumbColor: AppColors.primary,
-                      overlayShape: const RoundSliderOverlayShape(
-                        overlayRadius: 14,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      // 边下边播：轨道下方浅蓝紫标出「已下载可播区间」。
+                      if (ready != null && ready < 1)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: ready.clamp(0.0, 1.0),
+                              child: Container(
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: const Color(
+                                    0xFF8FA2FF,
+                                  ).withValues(alpha: 0.6),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 2.5,
+                          activeTrackColor: AppColors.primary,
+                          inactiveTrackColor: Colors.white24,
+                          thumbColor: AppColors.primary,
+                          overlayShape: const RoundSliderOverlayShape(
+                            overlayRadius: 14,
+                          ),
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 6,
+                          ),
+                        ),
+                        child: Slider(
+                          padding: EdgeInsets.zero,
+                          value: safe,
+                          max: total <= 0 ? 1 : total,
+                          onChanged: total <= 0
+                              ? null
+                              : (double value) =>
+                                    setState(() => _dragPositionMs = value),
+                          onChangeEnd: (double value) async {
+                            double target = value;
+                            final double? ratio = ready;
+                            if (ratio != null &&
+                                ratio < 1 &&
+                                total > 0 &&
+                                value > ratio * total) {
+                              target = (ratio * total).clamp(0.0, total);
+                              _showHint(
+                                '该片段尚未下载完成，当前可播至 '
+                                '${(ratio * 100).toStringAsFixed(0)}%',
+                              );
+                            }
+                            await _session.seekTo(
+                              Duration(milliseconds: target.round()),
+                            );
+                            if (mounted) {
+                              setState(() => _dragPositionMs = null);
+                            }
+                          },
+                        ),
                       ),
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 6,
-                      ),
-                    ),
-                    child: Slider(
-                      padding: EdgeInsets.zero,
-                      value: safe,
-                      max: total <= 0 ? 1 : total,
-                      onChanged: total <= 0
-                          ? null
-                          : (double value) =>
-                                setState(() => _dragPositionMs = value),
-                      onChangeEnd: (double value) async {
-                        await _session.seekTo(
-                          Duration(milliseconds: value.round()),
-                        );
-                        if (mounted) setState(() => _dragPositionMs = null);
-                      },
-                    ),
+                    ],
                   ),
                 ),
                 SizedBox(
@@ -2079,9 +2197,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   Widget _buildQueuePreview(BuildContext context) {
-    final Map<String, MediaItem> media = ref
-        .read(libraryControllerProvider)
-        .mediaById;
+    final Map<String, MediaItem> media = _mediaById;
     final List<String> order = _session.queue.order;
     if (order.isEmpty) return const SizedBox.shrink();
     final int count = order.length < 3 ? order.length : 3;
@@ -2435,6 +2551,8 @@ class _FailedEngine implements VideoPlaybackEngine {
     String source, {
     Duration startAt = Duration.zero,
     bool autoPlay = true,
+    Map<String, String> httpHeaders = const <String, String>{},
+    Duration openTimeout = const Duration(seconds: 10),
   }) async {}
 
   @override

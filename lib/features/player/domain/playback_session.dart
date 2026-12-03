@@ -53,6 +53,8 @@ class PlaybackSession {
     required this.onSaveProgress,
     this.readTrackPreference,
     this.saveTrackPreference,
+    this.httpHeadersFor,
+    this.openTimeout = const Duration(seconds: 10),
     double initialSpeed = 1.0,
   }) : speed = ValueNotifier<double>(initialSpeed) {
     _subscriptions.addAll(<StreamSubscription<dynamic>>[
@@ -105,6 +107,12 @@ class PlaybackSession {
   final ProgressSaver onSaveProgress;
   final TrackPreferenceReader? readTrackPreference;
   final TrackPreferenceSaver? saveTrackPreference;
+
+  /// 远端串流需要的请求头（Bearer 鉴权）；本地播放返回空表即可。
+  final Map<String, String> Function(MediaItem item)? httpHeadersFor;
+
+  /// 打开媒体的最长等待时间；网络源比本地文件更慢。
+  final Duration openTimeout;
 
   final ValueNotifier<Duration> position = ValueNotifier<Duration>(
     Duration.zero,
@@ -207,8 +215,14 @@ class PlaybackSession {
       }
       debugPrint('[LumiPlayer] resolve done path=$source');
       await engine
-          .open(source, startAt: startAt, autoPlay: autoPlay)
-          .timeout(const Duration(seconds: 25));
+          .open(
+            source,
+            startAt: startAt,
+            autoPlay: autoPlay,
+            httpHeaders: httpHeadersFor?.call(item) ?? const <String, String>{},
+            openTimeout: openTimeout,
+          )
+          .timeout(openTimeout + const Duration(seconds: 15));
       await engine.setSpeed(speed.value);
       subtitles.value = engine.subtitles;
       audio.value = engine.audio;

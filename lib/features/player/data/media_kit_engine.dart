@@ -52,6 +52,8 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
     String source, {
     Duration startAt = Duration.zero,
     bool autoPlay = true,
+    Map<String, String> httpHeaders = const <String, String>{},
+    Duration openTimeout = const Duration(seconds: 10),
   }) async {
     _subtitlesLoading = true;
     _subtitleTracks = const <SubtitleTrackInfo>[];
@@ -64,10 +66,14 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
 
     final Stopwatch watch = Stopwatch()..start();
     try {
-      await _player.open(Media(source), play: autoPlay);
+      await _player.open(
+        Media(source, httpHeaders: httpHeaders),
+        play: autoPlay,
+      );
       // open() 返回只代表命令被接受，不代表真的解析出了媒体。
       // 这里必须等到有效时长，否则界面会停在 00:00 + 转圈。
-      final Duration total = await _waitForDuration();
+      // 网络串流（磁力 / 云库）首次 Range 请求和 moov 解析更慢，放宽等待。
+      final Duration total = await _waitForDuration(timeout: openTimeout);
       debugPrint(
         '[LumiPlayer] open ${_shortPath(source)} '
         'cost=${watch.elapsedMilliseconds}ms '
@@ -107,9 +113,12 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
     }
   }
 
-  /// 轮询等待时长就绪，最多 10 秒（大文件解析可能偏慢）。
-  Future<Duration> _waitForDuration() async {
-    for (int i = 0; i < 100; i++) {
+  /// 轮询等待时长就绪，默认最多 10 秒（大文件解析可能偏慢）。
+  Future<Duration> _waitForDuration({
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final int attempts = (timeout.inMilliseconds / 100).ceil().clamp(1, 600);
+    for (int i = 0; i < attempts; i++) {
       final Duration value = _player.state.duration;
       if (value > Duration.zero) return value;
       // 已经能拿到分辨率，说明媒体至少解析成功了一部分，提前返回。

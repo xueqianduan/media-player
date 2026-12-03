@@ -91,11 +91,12 @@ class MagnetApi {
     String method,
     String path, [
     MagnetJson? body,
+    Duration timeout = const Duration(seconds: 15),
   ]) async {
     try {
       final HttpClientRequest request = await _client
           .openUrl(method, _uri(path))
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
       request.followRedirects = false;
       request.headers.set(
         HttpHeaders.authorizationHeader,
@@ -106,12 +107,12 @@ class MagnetApi {
         request.write(jsonEncode(body));
       }
       final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 15),
+        timeout,
       );
       final String text = await utf8.decoder
           .bind(response)
           .join()
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
       if (response.statusCode == HttpStatus.unauthorized) {
         throw const MagnetApiException('访问令牌无效，请检查磁力服务器设置');
       }
@@ -169,6 +170,38 @@ class MagnetApi {
   Uri streamUrl(String jobId, int index) =>
       _uri('/magnet/jobs/$jobId/files/$index/stream');
 
+  /// 请求服务端开启顺序下载 / 首尾分片优先，供边下边播使用。
+  Future<MagnetJson> prepareStream(String jobId, int index) async =>
+      await _request(
+            'POST',
+            '/magnet/jobs/$jobId/files/$index/prepare-stream',
+            <String, String>{},
+          )
+          as MagnetJson;
+
+  /// 轮询边下边播可播区间（0~1）。
+  ///
+  /// 优先读服务端的分片闸门结果；旧服务端回退到单文件进度。
+  Future<double?> streamProgress(String jobId, int index) async {
+    final MagnetJson job = await this.job(jobId);
+    final dynamic streaming = job['streaming'];
+    if (streaming is Map &&
+        streaming['index'] == index &&
+        streaming['ready_ratio'] is num) {
+      return (streaming['ready_ratio'] as num).toDouble().clamp(0.0, 1.0);
+    }
+    final dynamic files = job['files'];
+    if (files is List) {
+      for (final dynamic entry in files) {
+        if (entry is Map && entry['index'] == index) {
+          final num? progress = entry['progress'] as num?;
+          if (progress != null) return progress.toDouble().clamp(0.0, 1.0);
+        }
+      }
+    }
+    return job['state'] == 'completed' ? 1.0 : null;
+  }
+
   /// 直连 VPS 的鉴权头，交给远端播放器使用。
   Map<String, String> authHeaders() => <String, String>{
     HttpHeaders.authorizationHeader: 'Bearer ${connection.token}',
@@ -176,7 +209,12 @@ class MagnetApi {
 
   /// Google Drive 空间与连接状态。
   Future<MagnetJson> driveAbout({bool refresh = false}) async =>
-      await _request('GET', '/magnet/drive/about${refresh ? '?refresh=1' : ''}')
+      await _request(
+            'GET',
+            '/magnet/drive/about${refresh ? '?refresh=1' : ''}',
+            null,
+            const Duration(seconds: 45),
+          )
           as MagnetJson;
 
   /// 云库片单：view = recent / folders / all。
@@ -191,7 +229,13 @@ class MagnetApi {
       if (refresh) 'refresh': '1',
     };
     final String suffix = Uri(queryParameters: query).query;
-    return await _request('GET', '/magnet/drive/items?$suffix') as MagnetJson;
+    return await _request(
+          'GET',
+          '/magnet/drive/items?$suffix',
+          null,
+          const Duration(seconds: 45),
+        )
+        as MagnetJson;
   }
 
   /// 云库视频串流地址。

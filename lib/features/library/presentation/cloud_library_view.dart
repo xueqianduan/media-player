@@ -4,8 +4,10 @@
 // 主要内容：
 // - Google Drive 单行状态条与「N 项上传中」入口
 // - 最近上传 / 文件夹 / 全部三种浏览方式，列表与网格切换
-// - 云端离线任务抽屉与轻量串流播放
+// - 云端离线任务抽屉与完整播放器串流
 // -------------------------------------------------------------------------
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,9 +17,10 @@ import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/ui_kit.dart';
 import '../../magnet/data/magnet_api.dart';
 import '../../magnet/presentation/magnet_connection_dialog.dart';
+import '../../magnet/presentation/magnet_job_detail_sheet.dart';
+import '../../magnet/presentation/magnet_progress.dart';
 import '../../magnet/presentation/magnet_task_sheet.dart';
-import '../../network/domain/live_models.dart';
-import '../../network/presentation/network_video_page.dart';
+import 'video_actions.dart';
 
 /// 云库视图；[active] 为 true 时才开始读连接与请求接口。
 class CloudLibraryView extends StatefulWidget {
@@ -33,7 +36,9 @@ class _CloudLibraryViewState extends State<CloudLibraryView> {
   MagnetConnection? _connection;
   MagnetApi? _api;
   bool _initialized = false;
-  bool _loading = true;
+  // 未激活时不要挂一个看不见却持续转圈的加载指示器，
+  // 否则 IndexedStack 里的云库会一直调度帧，阻塞页面稳定。
+  bool _loading = false;
   String? _error;
   MagnetJson? _about;
   List<_CloudItem> _items = <_CloudItem>[];
@@ -480,7 +485,7 @@ class _CloudLibraryViewState extends State<CloudLibraryView> {
                 ),
                 Expanded(
                   child: Text(
-                    _path,
+                    _path == '@jobs' ? '磁力离线' : _path,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -821,21 +826,23 @@ class _CloudLibraryViewState extends State<CloudLibraryView> {
   Future<void> _play(_CloudItem item) async {
     final MagnetApi? api = _api;
     if (api == null) return;
-    final Uri url = api.driveStreamUrl(
-      item.streamPath.isEmpty ? item.path : item.streamPath,
-    );
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => NetworkVideoPage(
-          video: NetworkVideo(
-            id: item.id,
-            name: item.name,
-            url: url.toString(),
-            savedAt: DateTime.now(),
-          ),
+    // 复用完整 PlayerPage 控制台：手势、倍速、字幕/音轨、锁屏与截图全部可用。
+    openRemotePlayer(
+      context,
+      title: item.name,
+      items: <RemotePlaybackItem>[
+        RemotePlaybackItem(
+          id: 'drive:${item.id}',
+          title: item.name,
+          url: api
+              .driveStreamUrl(
+                item.streamPath.isEmpty ? item.path : item.streamPath,
+              )
+              .toString(),
           httpHeaders: api.authHeaders(),
+          sizeBytes: item.size,
         ),
-      ),
+      ],
     );
   }
 
@@ -979,14 +986,25 @@ class _CloudTasksSheetState extends State<_CloudTasksSheet> {
   bool _loading = true;
   String? _error;
   List<MagnetJson> _jobs = <MagnetJson>[];
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
+    // 抽屉打开期间持续刷新，上传百分比/速率与任务列表保持实时。
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      unawaited(_load(silent: true));
+    });
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
     try {
       final List<MagnetJson> jobs = await widget.api.jobs();
       if (!mounted) return;
@@ -997,6 +1015,7 @@ class _CloudTasksSheetState extends State<_CloudTasksSheet> {
       });
     } on Object catch (error) {
       if (!mounted) return;
+      if (silent) return;
       setState(() {
         _error = error.toString();
         _loading = false;
@@ -1156,21 +1175,23 @@ class _CloudTasksSheetState extends State<_CloudTasksSheet> {
     required bool active,
   }) {
     final String state = job['state'] as String? ?? '';
-    final double download = (job['download_progress'] as num?)?.toDouble() ?? 0;
-    final double upload = (job['upload_progress'] as num?)?.toDouble() ?? 0;
-    final bool uploading = state == 'uploading';
-    final double progress = uploading ? upload : download;
-    final String label = uploading
-        ? '正在上传至 Drive · ${(progress * 100).round()}%'
-        : state == 'downloading'
-        ? 'VPS 下载中 · ${(progress * 100).round()}%'
-        : state == 'queued'
-        ? '排队中'
-        : '已存入云库 · ${formatBytes((job['total_bytes'] as num?)?.toInt() ?? 0)}';
+    final double progress = magnetProgress(job);
+    final String? uploadLabel = magnetUploadLabel(job);
+    final String label =
+        uploadLabel ??
+        switch (state) {
+          'downloading' => 'VPS 下载中 · ${(progress * 100).round()}%',
+          'queued' => '排队中',
+          'failed' => '任务失败',
+          'completed' =>
+            '已存入云库 · ${formatBytes((job['total_bytes'] as num?)?.toInt() ?? 0)}',
+          _ => state,
+        };
 
     return AppCard(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       radius: 14,
+      onTap: () => showMagnetJobDetailSheet(context, api: widget.api, job: job),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

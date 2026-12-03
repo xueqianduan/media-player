@@ -57,6 +57,11 @@ server {
     location ^~ /magnet/ {
         proxy_pass http://127.0.0.1:8787;
         proxy_buffering off;
+        proxy_request_buffering off;
+        # 云库 / 磁力串流可能长时间保持连接，放宽读写超时。
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_http_version 1.1;
     }
     location / { return 404; }
 }

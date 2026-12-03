@@ -20,6 +20,8 @@ abstract interface class VideoPlaybackEngine {
     String source, {
     Duration startAt = Duration.zero,
     bool autoPlay = true,
+    Map<String, String> httpHeaders = const <String, String>{},
+    Duration openTimeout = const Duration(seconds: 10),
   });
 
   Future<void> play();

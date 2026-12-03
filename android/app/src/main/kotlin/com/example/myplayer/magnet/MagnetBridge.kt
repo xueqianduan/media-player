@@ -74,6 +74,12 @@ class MagnetBridge(private val activity: Activity, messenger: BinaryMessenger) {
             return mapOf(
                 "state" to state,
                 "bytes" to cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                // 已保存的文件把本地 URI 交给 Flutter，播放器可直接零流量起播。
+                "local_uri" to if (state == "saved") {
+                    cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)) ?: ""
+                } else {
+                    ""
+                },
             )
         }
     }

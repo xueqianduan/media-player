@@ -7,10 +7,13 @@ import 'package:flutter/services.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/ui_kit.dart';
 import '../data/magnet_api.dart';
+import 'magnet_channel.dart';
 import 'magnet_connection_dialog.dart';
+import 'magnet_job_detail_sheet.dart';
+import 'magnet_progress.dart';
 import 'magnet_task_sheet.dart';
 
-const MethodChannel magnetChannel = MethodChannel('lumiplayer/magnet');
+export 'magnet_channel.dart' show magnetChannel;
 
 List<MagnetJson> _files(MagnetJson job) =>
     (job['files'] as List<dynamic>? ?? const <dynamic>[]).cast<MagnetJson>();
@@ -328,7 +331,14 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
                   ),
                 const SizedBox(height: 16),
                 if (_loading)
-                  const LinearProgressIndicator()
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      '正在读取服务器设置…',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: context.textSecondary),
+                    ),
+                  )
                 else if (_jobs.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 20),
@@ -366,23 +376,19 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
     final bool saving = saves.any(
       (MagnetJson? item) => item?['state'] == 'saving',
     );
-    final double progress = ((job['download_progress'] as num?) ?? 0)
-        .clamp(0, 1)
-        .toDouble();
-    final String label = switch (state) {
-      'queued' => '排队中',
-      'downloading' => 'VPS 下载 ${(progress * 100).toStringAsFixed(0)}%',
-      'uploading' => '正在上传并校验 ${job['uploaded_files']}/${files.length}',
-      'failed' => '任务失败',
-      'completed' when !phone => 'Drive 上传完成 · 已校验 ${files.length} 个文件',
-      'completed' when files.isNotEmpty && saved == files.length =>
-        '已保存到手机 · ${files.length} 个文件',
-      'completed' when saving => '正在保存到手机 · $saved/${files.length}',
-      'completed' => 'VPS 下载完成 · 等待保存到手机',
-      _ => state,
-    };
+    final double progress = magnetProgress(job);
+    final String label = magnetStateLabel(job, saved: saved, saving: saving);
     return AppCard(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      radius: 16,
+      onTap: _api == null
+          ? null
+          : () => showMagnetJobDetailSheet(
+              context,
+              api: _api!,
+              job: job,
+              phone: _phone,
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -403,21 +409,32 @@ class _MagnetPageState extends State<MagnetPage> with WidgetsBindingObserver {
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: context.textSecondary,
+              ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
             label,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(color: context.textSecondary, fontSize: 12),
           ),
           if (state == 'downloading' || state == 'uploading') ...<Widget>[
             const SizedBox(height: 8),
-            LinearProgressIndicator(
-              value: state == 'downloading'
-                  ? progress
-                  : files.isEmpty
-                  ? null
-                  : (job['uploaded_files'] as int) / files.length,
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                minHeight: 5,
+                value: state == 'uploading' && job['upload_progress'] == null
+                    ? (files.isEmpty
+                          ? null
+                          : (job['uploaded_files'] as int) / files.length)
+                    : progress,
+              ),
             ),
           ],
           if (job['error'] is String)
