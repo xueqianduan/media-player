@@ -141,7 +141,10 @@ class PrivacyPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const List<List<String>> sections = <List<String>>[
-      <String>['视频只保存在本地', 'LumiPlayer 不上传、不备份、不分析你的视频内容，所有索引、分类与播放记录都保存在设备本地。'],
+      <String>[
+        '视频只保存在本地',
+        'LumiPlayer 不上传、不备份、不分析你的视频内容，所有索引、分类与播放记录都保存在设备本地。',
+      ],
       <String>[
         '需要的权限',
         '视频读取权限用于扫描和播放本地视频；文件选择器权限仅在你主动导入视频时使用。应用不申请通讯录、位置、麦克风等无关权限。',
@@ -154,7 +157,7 @@ class PrivacyPage extends StatelessWidget {
         '数据删除',
         '「从 LumiPlayer 移除」只删除应用内记录，不影响手机中的原始文件；「清空视频库索引」同样不会删除视频文件。',
       ],
-      <String>['未来版本', '磁力与云端能力尚未实现，V1.0 不包含账号系统、云端同步与任何网络视频请求。'],
+      <String>['磁力任务', '开启磁力入口后，应用在前台识别剪贴板里的磁力链接。用于解析和下载的链接会通过 HTTPS 发往你设置的服务器，访问令牌保存在设备安全存储中。'],
     ];
 
     return SettingsScaffold(
@@ -218,10 +221,13 @@ class HelpPage extends StatelessWidget {
     ],
     <String>['如何切换倍速和播放队列？', '播放器底部可以直接切换倍速、查看播放队列；播放列表支持顺序、列表循环、单曲循环与随机播放。'],
     <String>[
-      '磁力功能什么时候可用？',
-      'V1.0 只保留入口与预告。磁力链接解析、P2P 下载与云端能力属于后续版本规划，不影响本地视频的浏览与播放。',
+      '如何添加磁力任务？',
+      '在「发现 → 磁力」设置服务器。粘贴链接并解析资源后，勾选文件，选择下载到手机或 Google Drive。任务进度保存在服务器上。',
     ],
-    <String>['移除视频会删除原文件吗？', '不会。LumiPlayer 只删除应用内记录。V1.0 不提供删除系统相册原始视频的能力，避免误删。'],
+    <String>[
+      '移除视频会删除原文件吗？',
+      '不会。LumiPlayer 只删除应用内记录。V1.0 不提供删除系统相册原始视频的能力，避免误删。',
+    ],
   ];
 
   @override

@@ -24,6 +24,7 @@ import '../../../core/utils/formatters.dart';
 import '../../library/application/library_controller.dart';
 import '../../library/domain/models.dart';
 import '../../library/presentation/video_actions.dart';
+import '../../music/application/music_player_controller.dart';
 import '../../settings/application/settings_controller.dart';
 import '../../settings/domain/app_settings.dart';
 import '../../transfer/presentation/transfer_entry.dart';
@@ -88,6 +89,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     VolumeController.instance.showSystemUI = false;
     VolumeController.instance.addListener(_onSystemVolumeChanged);
     unawaited(_loadSystemLevels());
+    // 打开视频时暂停音乐，避免两路声音叠加。
+    unawaited(ref.read(musicPlayerProvider.notifier).pause());
     final LibraryState library = ref.read(libraryControllerProvider);
     // 提前取出依赖：State.dispose() 里不能再碰 ref，否则 Riverpod 会抛
     // StateError，销毁流程中断导致播放引擎泄漏。
@@ -209,10 +212,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final bool prompt = ref.read(settingsControllerProvider).resumePrompt;
     // 有上次进度时直接从该位置开始，不再用阻塞式对话框；
     // 画面下方给一个「重新开始」入口，点了立刻回到 0。
-    final bool resume = record != null && record.shouldResume && prompt;
-    final Duration startAt = resume
-        ? Duration(milliseconds: record.positionMs)
-        : Duration.zero;
+    final int? forcedStart = widget.args.startPositionMs;
+    final bool resume =
+        forcedStart == null && record != null && record.shouldResume && prompt;
+    final Duration startAt = forcedStart != null
+        ? Duration(milliseconds: forcedStart)
+        : (resume ? Duration(milliseconds: record.positionMs) : Duration.zero);
     // 单视频倍速记忆：优先用这个视频上次的倍速，没有记录才回落全局默认。
     final double fallbackSpeed = ref
         .read(settingsControllerProvider)

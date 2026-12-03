@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import com.example.myplayer.comics.ComicBridge
+import com.example.myplayer.music.MusicBridge
+import com.example.myplayer.magnet.MagnetBridge
 import com.example.myplayer.transfer.TransferBridge
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -20,6 +22,8 @@ class MainActivity : FlutterActivity() {
 
     private lateinit var transferBridge: TransferBridge
     private lateinit var comicBridge: ComicBridge
+    private lateinit var musicBridge: MusicBridge
+    private lateinit var magnetBridge: MagnetBridge
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -76,6 +80,19 @@ class MainActivity : FlutterActivity() {
             ::launchComicDirectory,
         )
         comicBridge.register()
+
+        musicBridge = MusicBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        musicBridge.register()
+
+        magnetBridge = MagnetBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        magnetBridge.register()
+        magnetBridge.receive(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (::magnetBridge.isInitialized) magnetBridge.receive(intent)
     }
 
     private fun launchDocuments() {

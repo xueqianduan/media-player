@@ -27,7 +27,10 @@ import 'widgets/live_source_avatars.dart';
 
 /// 网络模块：B 站直播搜索、双路观赛、收藏与网络视频直链。
 class NetworkPage extends ConsumerStatefulWidget {
-  const NetworkPage({super.key});
+  const NetworkPage({super.key, this.embedded = false});
+
+  /// 嵌入「发现 → 直播」时不再画自己的页头与背景。
+  final bool embedded;
 
   @override
   ConsumerState<NetworkPage> createState() => _NetworkPageState();
@@ -242,41 +245,40 @@ class _NetworkPageState extends ConsumerState<NetworkPage> {
   Widget build(BuildContext context) {
     final NetworkState network = ref.watch(networkControllerProvider);
 
+    final Widget content = ListView(
+      padding: EdgeInsets.only(bottom: 28, top: widget.embedded ? 4 : 0),
+      children: <Widget>[
+        if (!widget.embedded)
+          const PageHeader(
+            title: '网络',
+            padding: EdgeInsets.fromLTRB(16, 4, 10, 8),
+            actions: <Widget>[BiliAccountCapsule()],
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: _buildSearchBox(context),
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: _buildSegment(context),
+        ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: _isLive
+                ? _buildLiveTab(context, network)
+                : _buildVideoTab(context, network),
+          ),
+        ),
+      ],
+    );
+    if (widget.embedded) return content;
     return Scaffold(
       backgroundColor: context.appBackground,
-      body: SafeArea(
-        bottom: false,
-        // 顶部压缩为三层：页头账号胶囊、搜索栏、直播/视频分段。
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 28),
-          children: <Widget>[
-            PageHeader(
-              title: '网络',
-              padding: const EdgeInsets.fromLTRB(16, 4, 10, 8),
-              actions: const <Widget>[_BiliAccountCapsule()],
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: _buildSearchBox(context),
-            ),
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: _buildSegment(context),
-            ),
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: _isLive
-                    ? _buildLiveTab(context, network)
-                    : _buildVideoTab(context, network),
-              ),
-            ),
-          ],
-        ),
-      ),
+      body: SafeArea(bottom: false, child: content),
     );
   }
 
@@ -1115,8 +1117,8 @@ class _RoomAvatar extends StatelessWidget {
 }
 
 /// B 站账号胶囊：收进页头右侧，点击登录或管理账号。
-class _BiliAccountCapsule extends ConsumerWidget {
-  const _BiliAccountCapsule();
+class BiliAccountCapsule extends ConsumerWidget {
+  const BiliAccountCapsule({super.key});
 
   Future<void> _manage(BuildContext context) async {
     final bool? switchAccount = await showBiliAccountSheet(context);

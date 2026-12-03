@@ -32,6 +32,8 @@ import '../features/settings/presentation/settings_pages.dart';
 import '../features/shell/presentation/home_shell.dart';
 import '../features/comics/presentation/comic_chapter_page.dart';
 import '../features/comics/presentation/comic_detail_page.dart';
+import '../features/music/presentation/music_player_page.dart';
+import '../features/music/presentation/music_playlist_page.dart';
 import '../features/comics/presentation/comic_manage_page.dart';
 import '../features/comics/presentation/comic_reader_page.dart';
 import '../features/transfer/domain/transfer_models.dart';
@@ -74,6 +76,16 @@ GoRouter buildRouter({String initialLocation = '/'}) {
       GoRoute(
         path: '/transfer/records',
         builder: (_, _) => const TransferRecordsPage(),
+      ),
+      GoRoute(
+        path: '/music/player',
+        builder: (BuildContext context, GoRouterState state) =>
+            const MusicPlayerPage(),
+      ),
+      GoRoute(
+        path: '/music/playlists/:id',
+        builder: (BuildContext context, GoRouterState state) =>
+            MusicPlaylistPage(playlistId: state.pathParameters['id']!),
       ),
       GoRoute(
         path: '/comics/:id',

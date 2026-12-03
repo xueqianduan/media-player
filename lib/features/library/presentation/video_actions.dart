@@ -78,12 +78,16 @@ class PlayerArgs {
     required this.startIndex,
     this.title,
     this.repeatMode = RepeatMode.sequential,
+    this.startPositionMs,
   });
 
   final List<String> mediaIds;
   final int startIndex;
   final String? title;
   final RepeatMode repeatMode;
+
+  /// 指定起播位置（毫秒）；为空时按观看记录续播。
+  final int? startPositionMs;
 }
 
 // ===== 排序面板 =====

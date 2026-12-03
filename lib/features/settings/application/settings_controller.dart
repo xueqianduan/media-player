@@ -75,6 +75,18 @@ class SettingsController extends Notifier<AppSettings> {
     _update(state.copyWith(comicReaderTheme: value));
   }
 
+  /// 显示/隐藏「发现 → 磁力」占位入口。
+  void setShowMagnetEntry(bool value) {
+    if (state.showMagnetEntry == value) return;
+    _update(state.copyWith(showMagnetEntry: value));
+  }
+
+  /// 音乐扫描是否包含 MP4。
+  void setMusicScanMp4(bool value) {
+    if (state.musicScanMp4 == value) return;
+    _update(state.copyWith(musicScanMp4: value));
+  }
+
   void setDanmakuEnabled(bool enabled) {
     _update(state.copyWith(danmakuEnabled: enabled));
   }

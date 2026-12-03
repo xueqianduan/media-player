@@ -6,7 +6,10 @@
 // - 自定义底部导航栏样式
 // -------------------------------------------------------------------------
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
@@ -14,11 +17,13 @@ import '../../../core/theme/app_theme.dart';
 import '../../library/application/library_controller.dart';
 import '../../library/data/media_scanner.dart';
 import '../../library/domain/models.dart';
+import '../../discover/presentation/discover_page.dart';
 import '../../library/presentation/local_page.dart';
-import '../../network/presentation/network_page.dart';
+import '../../music/presentation/music_page.dart';
+import '../../magnet/data/magnet_api.dart';
+import '../../magnet/presentation/magnet_page.dart';
 import '../../profile/presentation/profile_page.dart';
 import '../../settings/application/settings_controller.dart';
-import '../../transfer/presentation/transfer_home_page.dart';
 
 /// 应用外壳：四个底部导航入口。
 class HomeShell extends ConsumerStatefulWidget {
@@ -28,11 +33,73 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell>
+    with WidgetsBindingObserver {
+  bool _magnetOpen = false;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeScan());
+    WidgetsBinding.instance.addObserver(this);
+    magnetChannel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'linkAvailable') await _inspectMagnet();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeScan());
+      unawaited(_inspectMagnet());
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    magnetChannel.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_inspectMagnet());
+  }
+
+  Future<void> _inspectMagnet() async {
+    if (!mounted || _magnetOpen || ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _magnetOpen = true;
+    try {
+      String? incoming;
+      try {
+        incoming = await magnetChannel.invokeMethod<String>('takeLink');
+      } on MissingPluginException {
+        // External intents are supplied by the Android host.
+      }
+      if (!mounted) return;
+      if (incoming == null &&
+          ref.read(settingsControllerProvider).showMagnetEntry) {
+        final ClipboardData? clipboard = await Clipboard.getData(
+          Clipboard.kTextPlain,
+        );
+        incoming = magnetIn(clipboard?.text);
+        if (incoming != null && !await markMagnetClipboard(incoming)) return;
+      } else if (incoming != null) {
+        await markMagnetClipboard(incoming);
+      }
+      if (!mounted || incoming == null) return;
+      final String link = incoming;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            backgroundColor: context.appBackground,
+            body: SafeArea(child: MagnetPage(initialMagnet: link)),
+          ),
+        ),
+      );
+    } on PlatformException {
+      // The user can paste manually if the platform denies clipboard access.
+    } finally {
+      _magnetOpen = false;
+    }
   }
 
   Future<void> _maybeScan() async {
@@ -60,11 +127,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       backgroundColor: context.appBackground,
       body: IndexedStack(
         index: index,
-        children: const <Widget>[
-          LocalPage(),
-          NetworkPage(),
-          TransferHomePage(),
-          ProfilePage(),
+        children: <Widget>[
+          const VideoPage(),
+          const MusicPage(),
+          DiscoverPage(active: index == 2),
+          const ProfilePage(),
         ],
       ),
       bottomNavigationBar: Container(
@@ -81,23 +148,23 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             child: Row(
               children: <Widget>[
                 _NavItem(
-                  icon: Icons.folder_outlined,
-                  activeIcon: Icons.folder_rounded,
-                  label: '本地',
+                  icon: Icons.movie_outlined,
+                  activeIcon: Icons.movie_rounded,
+                  label: '视频',
                   selected: index == 0,
                   onTap: () => ref.read(navTabProvider.notifier).select(0),
                 ),
                 _NavItem(
-                  icon: Icons.language_outlined,
-                  activeIcon: Icons.language_rounded,
-                  label: '网络',
+                  icon: Icons.music_note_outlined,
+                  activeIcon: Icons.music_note_rounded,
+                  label: '音乐',
                   selected: index == 1,
                   onTap: () => ref.read(navTabProvider.notifier).select(1),
                 ),
                 _NavItem(
-                  icon: Icons.swap_horiz_rounded,
-                  activeIcon: Icons.swap_horiz_rounded,
-                  label: '传输',
+                  icon: Icons.explore_outlined,
+                  activeIcon: Icons.explore_rounded,
+                  label: '发现',
                   selected: index == 2,
                   onTap: () => ref.read(navTabProvider.notifier).select(2),
                 ),
@@ -136,22 +203,34 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color color = selected ? AppColors.primary : context.textSecondary;
     return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Icon(selected ? activeIcon : icon, size: 22, color: color),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                color: color,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-              ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            decoration: BoxDecoration(
+              color: selected ? context.softPrimary : Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
             ),
-          ],
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(selected ? activeIcon : icon, size: 20, color: color),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    color: color,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

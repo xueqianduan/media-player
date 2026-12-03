@@ -65,6 +65,8 @@ class AppSettings {
     this.danmakuFontScale = 1.0,
     this.danmakuSpeed = 1.0,
     this.comicReaderTheme = 'cloudWhite',
+    this.showMagnetEntry = true,
+    this.musicScanMp4 = true,
   });
 
   /// 播放倍速：0.5x ~ 5.0x。
@@ -135,6 +137,12 @@ class AppSettings {
   /// 与 [themeMode] 独立，只作用于漫画阅读器。
   final String comicReaderTheme;
 
+  /// 是否在「发现」里显示磁力占位入口。
+  final bool showMagnetEntry;
+
+  /// 音乐扫描是否纳入视频库里的 MP4。
+  final bool musicScanMp4;
+
   AppSettings copyWith({
     AppThemeMode? themeMode,
     double? defaultSpeed,
@@ -153,6 +161,8 @@ class AppSettings {
     double? danmakuFontScale,
     double? danmakuSpeed,
     String? comicReaderTheme,
+    bool? showMagnetEntry,
+    bool? musicScanMp4,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -172,6 +182,8 @@ class AppSettings {
       danmakuFontScale: danmakuFontScale ?? this.danmakuFontScale,
       danmakuSpeed: danmakuSpeed ?? this.danmakuSpeed,
       comicReaderTheme: comicReaderTheme ?? this.comicReaderTheme,
+      showMagnetEntry: showMagnetEntry ?? this.showMagnetEntry,
+      musicScanMp4: musicScanMp4 ?? this.musicScanMp4,
     );
   }
 
@@ -193,6 +205,8 @@ class AppSettings {
     'danmakuFontScale': danmakuFontScale,
     'danmakuSpeed': danmakuSpeed,
     'comicReaderTheme': comicReaderTheme,
+    'showMagnetEntry': showMagnetEntry,
+    'musicScanMp4': musicScanMp4,
   };
 
   static AppSettings fromJson(Map<String, dynamic> json) {
@@ -227,8 +241,9 @@ class AppSettings {
         0.5,
         2.0,
       ),
-      comicReaderTheme:
-          json['comicReaderTheme'] as String? ?? 'cloudWhite',
+      comicReaderTheme: json['comicReaderTheme'] as String? ?? 'cloudWhite',
+      showMagnetEntry: json['showMagnetEntry'] as bool? ?? true,
+      musicScanMp4: json['musicScanMp4'] as bool? ?? true,
     );
   }
 }

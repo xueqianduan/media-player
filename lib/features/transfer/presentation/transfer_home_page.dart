@@ -18,7 +18,10 @@ import '../application/transfer_controller.dart';
 import '../domain/transfer_models.dart';
 
 class TransferHomePage extends ConsumerWidget {
-  const TransferHomePage({super.key});
+  const TransferHomePage({super.key, this.embedded = false});
+
+  /// 嵌入「发现 → 分享」时不再画自己的标题行。
+  final bool embedded;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -28,31 +31,33 @@ class TransferHomePage extends ConsumerWidget {
       backgroundColor: context.appBackground,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+          padding: EdgeInsets.fromLTRB(16, embedded ? 4 : 10, 16, 28),
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '文件传输',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: context.textPrimary,
+            if (!embedded) ...<Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '文件传输',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        color: context.textPrimary,
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  onPressed: () => _showHelp(context),
-                  icon: Icon(
-                    Icons.help_outline_rounded,
-                    size: 21,
-                    color: context.textSecondary,
+                  IconButton(
+                    onPressed: () => _showHelp(context),
+                    icon: Icon(
+                      Icons.help_outline_rounded,
+                      size: 21,
+                      color: context.textSecondary,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
             Row(
               children: <Widget>[
                 Expanded(
