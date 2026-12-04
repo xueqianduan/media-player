@@ -62,8 +62,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   double _boostStart = 2;
   double _lastBoost = 2;
 
-  /// 长按调速时，横向滑动多少逻辑像素换一档（0.25x）。
-  double _boostStepPx = 72;
+  static const double _boostSpeedStep = 0.5;
+  static const List<double> _boostSpeedOptions = <double>[
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    2.5,
+    3.0,
+    3.5,
+    4.0,
+    4.5,
+    5.0,
+  ];
+
+  /// 长按调速时，横向滑动多少逻辑像素换一档（0.5x）。
+  double _boostStepPx = 56;
   bool _resumeTipVisible = false;
   Timer? _resumeTipTimer;
   // 双指缩放
@@ -764,11 +778,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   Future<void> _startBoost() async {
     if (_boosted) return;
     _boostBase = _session.speed.value;
-    _boostStart = ref.read(settingsControllerProvider).longPressSpeed;
+    final double configured = ref.read(settingsControllerProvider).longPressSpeed;
+    _boostStart =
+        ((configured / _boostSpeedStep).round() * _boostSpeedStep)
+            .clamp(0.5, 5.0);
     _lastBoost = _boostStart;
-    // 灵敏度：横向滑过约 1/20 屏宽就换一档（0.25x），
-    // 半屏大约能调 2.5x，比原来固定 70px 一档明显更跟手。
-    _boostStepPx = (MediaQuery.sizeOf(context).width / 20).clamp(14.0, 56.0);
+    // 灵敏度：横向滑过约 1/12 屏宽就换一档（0.5x），半屏大约能调 3.0x。
+    _boostStepPx = (MediaQuery.sizeOf(context).width / 12).clamp(24.0, 72.0);
     _hintTimer?.cancel();
     setState(() {
       _boosted = true;
@@ -777,12 +793,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     await _session.setSpeed(_boostStart);
   }
 
-  /// 长按后左右滑动：以 0.25x 为步进，在 0.5x ~ 5x 之间调整。
+  /// 长按后左右滑动：以 0.5x 为步进，在 0.5x ~ 5.0x 之间调整。
   Future<void> _onBoostMove(LongPressMoveUpdateDetails details) async {
     if (!_boosted) return;
     final double dx = details.localOffsetFromOrigin.dx;
-    double speed = (_boostStart + dx / _boostStepPx * 0.25).clamp(0.5, 5.0);
-    speed = (speed * 4).roundToDouble() / 4;
+    final double raw =
+        (_boostStart + dx / _boostStepPx * _boostSpeedStep).clamp(0.5, 5.0);
+    final double speed =
+        ((raw / _boostSpeedStep).round() * _boostSpeedStep).clamp(0.5, 5.0);
     if ((speed - _lastBoost).abs() < 0.001) return;
     _lastBoost = speed;
     // 刻度条通过 session.speed 自动刷新，这里不需要额外的文字提示。
@@ -1723,15 +1741,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 },
               ),
               if (_boosted)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: Align(
-                      alignment: const Alignment(0, 0.46),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: IgnorePointer(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 460),
-                          child: _buildSpeedScale(),
+                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 340),
+                            child: _buildSpeedScale(),
+                          ),
                         ),
                       ),
                     ),
@@ -1909,14 +1932,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  /// 长按调速时的横向速度刻度：当前档位高亮，并带一个指示三角。
+  /// 长按调速时的横向速度刻度：0.5x 步进，当前档位高亮并带指示三角。
   Widget _buildSpeedScale() {
-    final List<double> options = AppSettings.speedOptions;
+    const List<double> options = _boostSpeedOptions;
     return ValueListenableBuilder<double>(
       valueListenable: _session.speed,
       builder: (BuildContext context, double value, _) {
+        final double snapped =
+            ((value / _boostSpeedStep).round() * _boostSpeedStep)
+                .clamp(0.5, 5.0);
         int current = options.indexWhere(
-          (double option) => (option - value).abs() < 0.01,
+          (double option) => (option - snapped).abs() < 0.01,
         );
         if (current < 0) {
           final int fallback = options.indexWhere(
@@ -1924,31 +1950,35 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           );
           current = fallback < 0 ? 0 : fallback;
         }
+        final double activeOption = options[current];
         return LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
-            // 减去容器左右各 4dp 的内边距，否则 Row 会超出 8dp。
-            final double available = constraints.maxWidth - 8;
-            // 按可用宽度决定一屏放几档，保持奇数让当前档位居中。
-            int count = (available / 46).floor().clamp(3, options.length);
-            if (count.isEven) count -= 1;
+            // 减去容器左右各 6dp 的内边距，否则 Row 会超出。
+            final double available =
+                (constraints.maxWidth - 12).clamp(120.0, 400.0);
+            // 按可用宽度决定一屏放几档，保持紧凑的 5~7 档奇数让当前档位居中。
+            int count = (available / 46).floor().clamp(3, 7);
+            if (count > options.length) count = options.length;
+            if (count.isEven && count > 1) count -= 1;
             int start = current - count ~/ 2;
             start = start.clamp(0, options.length - count);
             final List<double> window = options.sublist(start, start + count);
             final double slotWidth = available / count;
             return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.64),
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(18),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   for (final double option in window)
                     SizedBox(
                       width: slotWidth,
                       child: _SpeedScaleItem(
                         label: '${_formatSpeed(option)}x',
-                        active: (option - value).abs() < 0.01,
+                        active: (option - activeOption).abs() < 0.01,
                       ),
                     ),
                 ],
@@ -2403,31 +2433,29 @@ class _SpeedScaleItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 22,
-      child: Stack(
-        alignment: Alignment.center,
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOut,
-            style: TextStyle(
-              fontSize: active ? 14.5 : 12.5,
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              color: active ? AppColors.primary : Colors.white60,
-            ),
-            child: Text(label),
-          ),
-          if (active)
-            const Positioned(
-              left: 0,
-              child: Icon(
+      height: 19,
+      child: Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (active)
+              const Icon(
                 Icons.play_arrow_rounded,
                 size: 11,
                 color: AppColors.primary,
               ),
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOut,
+              style: TextStyle(
+                fontSize: active ? 13 : 11.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? AppColors.primary : Colors.white60,
+              ),
+              child: Text(label),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
