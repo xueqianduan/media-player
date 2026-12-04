@@ -1,4 +1,4 @@
-"""Loopback API and persistent qBittorrent-to-Drive worker."""
+"""Loopback API and persistent BitTorrent-to-Drive worker."""
 
 import argparse
 import base64
@@ -13,6 +13,9 @@ import mimetypes
 import os
 import re
 import secrets
+import select
+import signal
+import socket
 import sqlite3
 import subprocess
 import threading
@@ -24,6 +27,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
+from magnet_drive_cache import (
+    BLOCK_SIZE,
+    DriveCacheError,
+    DriveClientCancelled,
+    DriveRangeNotSatisfiable,
+    DriveStreamCache,
+)
+from magnet_libtorrent import InvalidData, IntegrationError, Libtorrent, StreamPending
+
 LOG = logging.getLogger("magnet-jobs")
 QBT_URL = "http://127.0.0.1:8081"
 COLLECTION = "/magnet/jobs"
@@ -33,20 +45,11 @@ MAX_REQUEST_BYTES = 32_768
 CLEANUP_RETRY_SECONDS = 60
 RCLONE_SERVE_URL = "http://127.0.0.1:8788"
 STREAM_CHUNK = 256 * 1024
-STREAM_LEASE_SECONDS = 1800
 STREAM_WAIT_SECONDS = 20
 STREAM_MIN_PREFIX = 8 * 1024 * 1024
 DRIVE_CACHE_SECONDS = 90
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".flv", ".wmv", ".mpeg", ".mpg"}
 
-
-
-class InvalidData(ValueError):
-    """An invalid request or task that won't succeed if retried unchanged."""
-
-
-class IntegrationError(RuntimeError):
-    """A retryable error from qBittorrent or rclone."""
 
 
 def magnet_hash(uri):
@@ -71,8 +74,9 @@ def magnet_hash(uri):
 
 
 class Jobs:
-    def __init__(self, path):
+    def __init__(self, path, download_engine="qbt"):
         self.path = path
+        self.download_engine = download_engine
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             columns = [column["name"] for column in db.execute("PRAGMA table_info(jobs)")]
@@ -153,6 +157,16 @@ class Jobs:
                     error TEXT
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS download_engines (
+                    work_id TEXT PRIMARY KEY,
+                    engine TEXT NOT NULL CHECK (engine IN ('qbt', 'libtorrent'))
+                )
+            """)
+            db.execute("""
+                INSERT OR IGNORE INTO download_engines
+                SELECT work_id, 'qbt' FROM jobs UNION SELECT id, 'qbt' FROM previews
+            """)
 
     @contextlib.contextmanager
     def connect(self):
@@ -191,6 +205,7 @@ class Jobs:
                     raise InvalidData("file selection or phone downloads require a preview")
                 work_id = self.resource_id(db, info_hash)
                 request_key = info_hash
+            self.assign_engine(db, work_id)
             db.execute("""
                 INSERT INTO jobs (id, info_hash, request_key, work_id, magnet, destination,
                                   selection, title, state, created_at, updated_at)
@@ -215,11 +230,25 @@ class Jobs:
                          (info_hash,)).fetchone()
         return job["work_id"] if job else uuid.uuid4().hex
 
+    def assign_engine(self, db, work_id):
+        db.execute("INSERT OR IGNORE INTO download_engines VALUES (?, ?)",
+                   (work_id, self.download_engine))
+
+    def engine(self, work_id):
+        with self.connect() as db:
+            row = db.execute("SELECT engine FROM download_engines WHERE work_id=?", (work_id,)).fetchone()
+            return row["engine"] if row else "qbt"
+
+    def uses_libtorrent(self):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM download_engines WHERE engine='libtorrent' LIMIT 1").fetchone() is not None
+
     def preview(self, magnet):
         info_hash = magnet_hash(magnet)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             work_id = self.resource_id(db, info_hash)
+            self.assign_engine(db, work_id)
             db.execute("""
                 INSERT INTO previews (id, info_hash, magnet, state, started_at)
                 VALUES (?, ?, ?, 'resolving', ?)
@@ -478,19 +507,23 @@ def piece_layout(files, index, piece_size, piece_count):
         offset += int(file.get("size") or 0)
     if target is None or piece_size <= 0:
         raise InvalidData("file is not part of the torrent")
+    offset = int(target.get("offset", offset))
     size = int(target.get("size") or 0)
     first = offset // piece_size
-    last = min((offset + size - 1) // piece_size, max(0, piece_count - 1)) if size else first
+    last = (offset + size - 1) // piece_size if size else first
+    if size and (not 0 <= first <= last < piece_count
+                 or target.get("piece_range", [first, last]) != [first, last]):
+        raise InvalidData("torrent file offsets could not be verified")
     return offset, size, first, last
 
 
-def ready_prefix_bytes(states, first_piece, size, piece_size):
+def ready_prefix_bytes(states, first_piece, size, piece_size, offset):
     count = 0
     for state in states[first_piece:]:
         if int(state) != 2:
             break
         count += 1
-    return min(count * piece_size, size)
+    return min(max(0, count * piece_size - offset % piece_size), size)
 
 
 def tail_ready(states, last_piece, first_piece):
@@ -505,7 +538,7 @@ def tail_ready(states, last_piece, first_piece):
 
 
 def pieces_ready(states, first_piece, last_piece):
-    return all(
+    return 0 <= first_piece <= last_piece < len(states) and all(
         int(state) == 2
         for state in states[first_piece:last_piece + 1]
     )
@@ -534,6 +567,12 @@ class Drive:
 
     def remote_root(self):
         return self.prefix.split(":", 1)[0] + ":"
+
+    def stream_relative(self, drive_path):
+        root = self.library if self.library.endswith(":") else self.library + "/"
+        if not drive_path.startswith(root):
+            raise InvalidData("uploaded file is outside the Drive streaming root")
+        return safe_relative(drive_path[len(root):], allow_empty=False)
 
     def about(self):
         raw = json.loads(self.run("about", self.remote_root(), "--json"))
@@ -658,16 +697,26 @@ class Drive:
 
 
 class Worker:
-    def __init__(self, jobs, qbt, drive, downloads):
+    def __init__(self, jobs, qbt, drive, downloads, libtorrent=None, drive_cache=None):
         self.jobs = jobs
         self.qbt = qbt
         self.drive = drive
         self.downloads = downloads
+        self.libtorrent = libtorrent
+        self.drive_cache = drive_cache
         self._upload_lock = threading.Lock()
         self._upload_thread = None
-        self._leases = {}
+        self._local_streams = {}
+        self._local_stream_lock = threading.Lock()
         self._drive_about_cache = (0.0, None)
         self._drive_items_cache = {}
+
+    def backend(self, work_id):
+        if self.jobs.engine(work_id) == "libtorrent":
+            if self.libtorrent is None:
+                raise IntegrationError("libtorrent backend is unavailable")
+            return self.libtorrent
+        return self.qbt
 
     # ---------------------------------------------------------------- preview
     def resolve_preview(self, preview):
@@ -678,15 +727,16 @@ class Worker:
         if directory.resolve() != directory:
             raise InvalidData("unsafe job directory")
         info_hash = preview["info_hash"]
-        torrent = self.qbt.torrent(info_hash)
+        backend = self.backend(preview["id"])
+        torrent = backend.torrent(info_hash)
         if torrent is None:
-            self.qbt.add(preview["magnet"], directory, metadata_only=True)
+            backend.add(preview["magnet"], directory, metadata_only=True)
             return
         if Path(torrent["save_path"]).resolve() != directory:
             raise InvalidData("torrent belongs to a different download directory")
-        if torrent["state"] in {"error", "missingFiles"}:
-            raise InvalidData(f"qBittorrent reported {torrent['state']}")
-        files = self.qbt.files(info_hash)
+        if torrent["state"] in {"error", "missingFiles"} or torrent.get("error"):
+            raise InvalidData(f"download engine reported {torrent.get('error') or torrent['state']}")
+        files = backend.files(info_hash)
         if files:
             manifest = [
                 {"index": file.get("index", index), "name": file["name"], "size": file["size"]}
@@ -694,36 +744,43 @@ class Worker:
             ]
             self.jobs.finish_preview(preview, "ready", torrent.get("name") or info_hash, manifest)
 
-    # ------------------------------------------------------------ stream lease
-    def lease_stream(self, work_id):
-        self._leases[work_id] = time.time() + STREAM_LEASE_SECONDS
-
-    def stream_leased(self, work_id):
-        expiry = self._leases.get(work_id)
-        if expiry is None:
-            return False
-        if expiry <= time.time():
-            self._leases.pop(work_id, None)
-            return False
-        return True
+    @contextlib.contextmanager
+    def local_stream(self, work_id):
+        with self._local_stream_lock:
+            self._local_streams[work_id] = self._local_streams.get(work_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self._local_stream_lock:
+                self._local_streams[work_id] -= 1
+                if not self._local_streams[work_id]:
+                    del self._local_streams[work_id]
 
     def piece_snapshot(self, job):
         index = job["stream_index"]
         if index is None:
             return None
         try:
-            properties = self.qbt.properties(job["info_hash"])
-            piece_size = int(properties.get("piece_size") or 0)
-            states = [int(state) for state in self.qbt.piece_states(job["info_hash"])]
+            backend = self.backend(job["work_id"])
+            info_hash = job["info_hash"]
+            if backend is self.libtorrent:
+                snapshot = backend.snapshot(info_hash)
+                if snapshot is None:
+                    return None
+                piece_size, states = snapshot
+            else:
+                properties = backend.properties(info_hash)
+                piece_size = int(properties.get("piece_size") or 0)
+                states = [int(state) for state in backend.piece_states(info_hash)]
             if piece_size <= 0 or not states:
                 return None
-            files = self.qbt.files(job["info_hash"])
-            _, size, first, last = piece_layout(files, index, piece_size, len(states))
+            files = backend.files(info_hash)
+            offset, size, first, last = piece_layout(files, index, piece_size, len(states))
             return {
                 "states": states, "piece_size": piece_size,
-                "size": size, "first": first, "last": last,
+                "size": size, "first": first, "last": last, "offset": offset,
             }
-        except (IntegrationError, InvalidData, ValueError, KeyError, TypeError):
+        except (RuntimeError, ValueError, KeyError, TypeError):
             return None
 
     def job_streaming(self, job):
@@ -736,7 +793,7 @@ class Worker:
         states = snapshot["states"]
         piece_size = snapshot["piece_size"]
         size = snapshot["size"]
-        prefix = ready_prefix_bytes(states, snapshot["first"], size, piece_size)
+        prefix = ready_prefix_bytes(states, snapshot["first"], size, piece_size, snapshot["offset"])
         streamable = (
             prefix >= min(STREAM_MIN_PREFIX, size)
             and tail_ready(states, snapshot["last"], snapshot["first"])
@@ -747,6 +804,7 @@ class Worker:
             "ready_ratio": round(prefix / size, 4) if size else 0.0,
             "ready_bytes": prefix,
             "piece_size": piece_size,
+            "mode": "on_demand" if self.jobs.engine(job["work_id"]) == "libtorrent" else "sequential",
         }
 
     def prepare_stream(self, job, index):
@@ -756,14 +814,21 @@ class Worker:
         indexes = [int(file["index"]) for file in files]
         if index not in indexes:
             raise InvalidData("file is not part of this job")
-        # 顺序下载 + 首尾分片优先，并把当前观看文件提到最高优先级。
-        self.qbt.enable_sequential(job["info_hash"])
-        try:
-            self.qbt.set_priority(job["info_hash"], [item for item in indexes if item != index], 1)
-            self.qbt.set_priority(job["info_hash"], [index], 7)
-        except (IntegrationError, ValueError):
-            # 已下载完成的文件可能不允许再改优先级，不影响播放。
-            pass
+        backend = self.backend(job["work_id"])
+        info_hash = job["info_hash"]
+        if backend is self.libtorrent:
+            file = next((item for item in backend.files(info_hash) if item["index"] == index), None)
+            if file is None:
+                raise IntegrationError("torrent file metadata is not ready")
+            backend.prime(info_hash, file)
+        else:
+            backend.enable_sequential(info_hash)
+            try:
+                backend.set_priority(info_hash, [item for item in indexes if item != index], 1)
+                backend.set_priority(info_hash, [index], 7)
+            except (IntegrationError, ValueError):
+                # A finished file may no longer accept priority changes.
+                pass
         self.jobs.update(job["id"], stream_index=index, stream_requested_at=time.time())
         return self.job_streaming(self.jobs.get(job["id"]))
 
@@ -788,7 +853,6 @@ class Worker:
     def _run_upload(self, job, directory):
         try:
             self.upload(job, directory)
-            self.release_completed()
         except InvalidData as error:
             self.jobs.failure(self.jobs.get(job["id"]), error, retry=False)
         except (IntegrationError, OSError, ValueError, KeyError) as error:
@@ -799,7 +863,6 @@ class Worker:
         directory = self.downloads / job["work_id"]
         if job["state"] == "uploading":
             self.start_upload(job, directory)
-            self.release_completed()
             return
         if job["state"] == "queued" and self.jobs.other_downloading(job):
             return
@@ -807,20 +870,21 @@ class Worker:
         if directory.resolve() != directory:
             raise InvalidData("unsafe job directory")
         info_hash = job["info_hash"]
+        backend = self.backend(job["work_id"])
         selection = json.loads(job["selection"]) if job["selection"] is not None else None
-        torrent = self.qbt.torrent(info_hash)
+        torrent = backend.torrent(info_hash)
         if torrent is None:
-            self.qbt.add(job["magnet"], directory, metadata_only=selection is not None)
+            backend.add(job["magnet"], directory, metadata_only=selection is not None or backend is self.libtorrent)
             if job["state"] != "queued":
                 self.jobs.advance(job, state="queued")
-            LOG.info("job %s submitted to qBittorrent", job["id"])
+            LOG.info("job %s submitted to %s", job["id"], self.jobs.engine(job["work_id"]))
             return
         if Path(torrent["save_path"]).resolve() != directory:
             raise InvalidData("torrent belongs to a different download directory")
         state = torrent["state"]
-        if state in {"error", "missingFiles"}:
-            raise InvalidData(f"qBittorrent reported {state}")
-        files = self.qbt.files(info_hash)
+        if state in {"error", "missingFiles"} or torrent.get("error"):
+            raise InvalidData(f"download engine reported {torrent.get('error') or state}")
+        files = backend.files(info_hash)
         if not files:
             return
         indexed = {file.get("index", index): file for index, file in enumerate(files)}
@@ -830,13 +894,16 @@ class Worker:
         selected = [indexed[index] for index in sorted(indexes)]
         complete = all(file["progress"] >= 1 for file in selected)
         if job["state"] == "queued" and not complete:
-            self.qbt.pause(info_hash)
-            self.qbt.set_priority(info_hash, [
-                idx for idx, file in indexed.items() if idx not in indexes
-                and file["progress"] < 1 and file["priority"] != 0
-            ], 0)
-            self.qbt.set_priority(info_hash, [idx for idx in indexes if indexed[idx]["priority"] == 0], 1)
-            self.qbt.resume(info_hash)
+            if backend is self.libtorrent:
+                backend.select(info_hash, indexes)
+            else:
+                backend.pause(info_hash)
+                backend.set_priority(info_hash, [
+                    idx for idx, file in indexed.items() if idx not in indexes
+                    and file["progress"] < 1 and file["priority"] != 0
+                ], 0)
+                backend.set_priority(info_hash, [idx for idx in indexes if indexed[idx]["priority"] == 0], 1)
+                backend.resume(info_hash)
         total = sum(file["size"] for file in selected)
         downloaded = sum(int(file["size"] * file["progress"]) for file in selected)
         title = torrent.get("name") or job["title"] or info_hash
@@ -850,9 +917,12 @@ class Worker:
             for index in sorted(indexes)
         ]
         if complete and not state.startswith("checking"):
+            if backend is self.libtorrent and not backend.freeze(info_hash):
+                return
             for file in manifest:
                 local_file(directory, file["name"], file["size"])
-            self.qbt.pause(info_hash)
+            if backend is self.qbt:
+                backend.pause(info_hash)
             now = time.time()
             fields = ({"state": "completed", "completed_at": now} if job["destination"] == "phone"
                       else {"state": "uploading", "upload_started_at": now})
@@ -929,13 +999,17 @@ class Worker:
         # Detach the torrent before unlinking its verified files. A newly queued
         # job can restore the torrent from its magnet when the worker picks it up.
         info_hash = job["info_hash"]
-        torrent = self.qbt.torrent(info_hash)
+        backend = self.backend(job["work_id"])
+        torrent = backend.torrent(info_hash)
         if torrent is not None:
             if Path(torrent["save_path"]).resolve() != directory:
                 raise InvalidData("torrent belongs to a different download directory")
-            self.qbt.remove(info_hash)
-            if self.qbt.torrent(info_hash) is not None:
-                raise IntegrationError("waiting for qBittorrent to detach the torrent")
+        if backend is self.libtorrent:
+            backend.remove(info_hash, directory)
+        elif torrent is not None:
+            backend.remove(info_hash)
+            if backend.torrent(info_hash) is not None:
+                raise IntegrationError("waiting for the download engine to detach the torrent")
         for path in paths:
             path.unlink(missing_ok=True)
         self.jobs.update(job["id"], cleanup_after=None)
@@ -943,15 +1017,10 @@ class Worker:
 
     def release_completed(self):
         for job in self.jobs.pending_cleanup():
-            if self.stream_leased(job["work_id"]):
-                # 有人正在串流 VPS 本地副本，续租后再删。
-                self.jobs.update(
-                    job["id"],
-                    cleanup_after=time.time() + CLEANUP_RETRY_SECONDS,
-                )
-                continue
             try:
-                self.cleanup(job)
+                with self._local_stream_lock:
+                    if job["work_id"] not in self._local_streams:
+                        self.cleanup(job)
             except InvalidData as error:
                 self.jobs.update(job["id"], cleanup_after=None)
                 LOG.warning("job %s kept local files: %s", job["id"], error)
@@ -1116,14 +1185,14 @@ class Worker:
                 for preview in self.jobs.pending_previews():
                     try:
                         self.resolve_preview(preview)
-                    except (InvalidData, IntegrationError, OSError, ValueError, KeyError) as error:
+                    except (RuntimeError, OSError, ValueError, KeyError) as error:
                         self.jobs.finish_preview(preview, "failed", error=str(error))
                 for job in self.jobs.pending():
                     try:
                         self.step(job)
                     except InvalidData as error:
                         self.jobs.failure(self.jobs.get(job["id"]), error, retry=False)
-                    except (IntegrationError, OSError, ValueError, KeyError) as error:
+                    except (RuntimeError, OSError, ValueError, KeyError) as error:
                         self.jobs.failure(self.jobs.get(job["id"]), error, retry=True)
             except sqlite3.Error:
                 LOG.exception("could not update job database")
@@ -1143,9 +1212,67 @@ def public_preview(row):
             for key in ("id", "state", "title", "files", "error")}
 
 
+def socket_client_disconnected(sock):
+    """Non-blocking probe on a client TCP socket without consuming unread request bytes."""
+    if sock is None:
+        return True
+    try:
+        fd = sock.fileno()
+        if fd < 0:
+            return True
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+            return True
+        if hasattr(select, "poll"):
+            poller = select.poll()
+            mask = (
+                select.POLLIN
+                | select.POLLERR
+                | select.POLLHUP
+                | select.POLLNVAL
+                | getattr(select, "POLLRDHUP", 0)
+            )
+            poller.register(fd, mask)
+            events = poller.poll(0)
+            if not events:
+                return False
+            ev = events[0][1]
+            if ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                return True
+            readable = bool(ev & (select.POLLIN | getattr(select, "POLLRDHUP", 0)))
+        else:
+            rlist, _, xlist = select.select([sock], [], [sock], 0)
+            if xlist:
+                return True
+            readable = bool(rlist)
+    except (OSError, ValueError):
+        return True
+    if not readable:
+        return False
+    flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+    prev_timeout = None
+    changed_timeout = False
+    try:
+        if not hasattr(socket, "MSG_DONTWAIT"):
+            prev_timeout = sock.gettimeout()
+            sock.settimeout(0.0)
+            changed_timeout = True
+        peek = sock.recv(1, flags)
+        return peek == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+    finally:
+        if changed_timeout:
+            try:
+                sock.settimeout(prev_timeout)
+            except OSError:
+                pass
+
+
 def parse_range(header, size):
     if not header:
-        return 0, max(size - 1, 0), False
+        return 0, size - 1, False
     match = re.fullmatch(r"bytes=(\d{0,19})-(\d{0,19})", header.strip())
     if match is None or not (match[1] or match[2]) or size <= 0:
         return None
@@ -1200,7 +1327,7 @@ def handler_for(worker, secret):
                     return
                 try:
                     streaming = worker.prepare_stream(job, int(prepare.group(2)))
-                except (InvalidData, IntegrationError, ValueError) as error:
+                except (RuntimeError, ValueError) as error:
                     self.send_json(400, {"error": str(error)})
                     return
                 result = public_job(jobs.get(job["id"]))
@@ -1335,26 +1462,45 @@ def handler_for(worker, secret):
             if file is None:
                 self.send_json(404, {"error": "file not found"})
                 return
-            if job["state"] == "downloading" and job["stream_index"] != index:
+            with worker.local_stream(job["work_id"]):
+                job = jobs.get(job_id)
+                file = next((item for item in json.loads(job["files"]) if item["index"] == index), None)
+                if file is None:
+                    self.send_json(404, {"error": "file not found"})
+                    return
+                backend = worker.backend(job["work_id"])
+                complete = job["state"] in ("uploading", "completed") or job["downloaded_at"] is not None
+                if not complete and not head:
+                    if backend is worker.libtorrent:
+                        self.serve_prioritized(job, file, backend)
+                        return
+                    if job["stream_index"] != index:
+                        try:
+                            worker.prepare_stream(job, index)
+                            job = jobs.get(job_id)
+                        except (InvalidData, IntegrationError):
+                            self.send_empty(503)
+                            return
+                directory = downloads / job["work_id"]
                 try:
-                    worker.prepare_stream(job, index)
-                    job = jobs.get(job_id)
-                except (InvalidData, IntegrationError, ValueError):
-                    pass
-            worker.lease_stream(job["work_id"])
-            directory = downloads / job["work_id"]
-            try:
-                local = stream_path(directory, file["name"])
-            except InvalidData:
-                local = None
-            if local is not None:
-                self.serve_local(job, file, local, head)
-            elif file.get("drive_path"):
-                self.serve_drive(f"{job['work_id']}/{file['name']}", head)
-            else:
-                self.send_json(404, {"error": "file not ready"})
+                    local = (local_file(directory, file["name"], file["size"]) if complete
+                             else stream_path(directory, file["name"]))
+                except InvalidData:
+                    local = None
+                if local is not None or (head and not complete):
+                    self.serve_local(job, file, local, head, complete)
+                    return
+            if file.get("drive_path"):
+                try:
+                    relative = worker.drive.stream_relative(file["drive_path"])
+                except InvalidData as error:
+                    self.send_json(502, {"error": str(error)})
+                    return
+                self.serve_drive(relative, head)
+                return
+            self.send_json(404 if complete else 503, {"error": "file not ready"})
 
-        def serve_local(self, job, file, path, head):
+        def video_range(self, file):
             size = int(file["size"])
             parsed = parse_range(self.headers.get("Range"), size)
             if parsed is None:
@@ -1363,55 +1509,10 @@ def handler_for(worker, secret):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            start, end, partial = parsed
-            # HEAD 只用于播放器探测总长度与 Range 支持，不受已下载区间限制。
-            if job["state"] == "downloading" and not head:
-                snapshot = worker.piece_snapshot(job)
-                ready = size
-                range_ready = False
-                if snapshot is not None:
-                    piece_size = snapshot["piece_size"]
-                    first = snapshot["first"]
-                    states = snapshot["states"]
-                    ready = ready_prefix_bytes(states, first, size, piece_size)
-                    range_ready = pieces_ready(
-                        states,
-                        first + start // piece_size,
-                        first + end // piece_size,
-                    )
-                    if not range_ready and start >= ready:
-                        # 靠近下载前沿时短暂等待分片落盘；远未下载区直接返回 503。
-                        deadline = time.time() + 6
-                        while time.time() < deadline:
-                            time.sleep(0.3)
-                            snapshot = worker.piece_snapshot(job)
-                            if snapshot is None:
-                                ready = size
-                                break
-                            piece_size = snapshot["piece_size"]
-                            first = snapshot["first"]
-                            states = snapshot["states"]
-                            ready = ready_prefix_bytes(states, first, size, piece_size)
-                            if ready > start:
-                                range_ready = pieces_ready(
-                                    states,
-                                    first + start // piece_size,
-                                    first + end // piece_size,
-                                )
-                                break
-                if not range_ready:
-                    if start >= ready:
-                        body = json.dumps(
-                            {"error": "segments not downloaded yet", "ready_bytes": ready}
-                        ).encode()
-                        self.send_response(503)
-                        self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self.send_header("Content-Length", str(len(body)))
-                        self.send_header("X-Ready-Bytes", str(ready))
-                        self.end_headers()
-                        self.wfile.write(body)
-                        return
-                    end = min(end, max(0, ready - 1))
+            return parsed
+
+        def video_headers(self, file, start, end, partial):
+            size = int(file["size"])
             self.send_response(206 if partial else 200)
             self.send_header("Content-Type", video_content_type(file["name"]))
             self.send_header(
@@ -1424,6 +1525,67 @@ def handler_for(worker, secret):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+
+        def serve_prioritized(self, job, file, backend):
+            parsed = self.video_range(file)
+            if parsed is None:
+                return
+            start, end, partial = parsed
+            if not file["size"]:
+                self.video_headers(file, start, end, partial)
+                return
+            sent_headers = False
+            try:
+                info_hash = job["info_hash"]
+                layout = next((item for item in backend.files(info_hash) if item["index"] == file["index"]), None)
+                if layout is None or (layout["name"], layout["size"]) != (file["name"], file["size"]):
+                    raise StreamPending("torrent file layout is not ready")
+                with backend.open_range(info_hash, layout) as reader:
+                    chunks = reader.chunks(start, end, STREAM_WAIT_SECONDS)
+                    first = next(chunks)
+                    sent_headers = True
+                    self.video_headers(file, start, end, partial)
+                    self.request.settimeout(60)
+                    self.wfile.write(first)
+                    for chunk in chunks:
+                        self.wfile.write(chunk)
+            except (KeyError, IntegrationError, InvalidData, RuntimeError) as error:
+                if sent_headers:
+                    self.close_connection = True
+                else:
+                    self.send_json(503, {"error": str(error)})
+            except OSError:
+                self.close_connection = True
+
+        def serve_local(self, job, file, path, head, complete):
+            parsed = self.video_range(file)
+            if parsed is None:
+                return
+            start, end, partial = parsed
+            if not complete and not head:
+                deadline = time.monotonic() + 6
+                while True:
+                    snapshot = worker.piece_snapshot(job)
+                    if snapshot is not None:
+                        states = snapshot["states"]
+                        piece_size = snapshot["piece_size"]
+                        offset = snapshot["offset"]
+                        first_piece = (offset + start) // piece_size
+                        last_piece = (offset + end) // piece_size
+                        if pieces_ready(states, first_piece, first_piece):
+                            available_end = end
+                            for piece in range(first_piece + 1, last_piece + 1):
+                                if not pieces_ready(states, piece, piece):
+                                    available_end = piece * piece_size - offset - 1
+                                    break
+                            if partial or available_end == end:
+                                end = available_end
+                                break
+                    if time.monotonic() >= deadline:
+                        self.send_json(503, {"error": "verified torrent segment is not available"})
+                        return
+                    time.sleep(0.3)
+            self.video_headers(file, start, end, partial)
             if head:
                 return
             self.request.settimeout(60)
@@ -1432,8 +1594,6 @@ def handler_for(worker, secret):
                     stream.seek(start)
                     remaining = end - start + 1
                     while remaining:
-                        # 持续续租，避免长片播放中途被清理线程删掉本地副本。
-                        worker.lease_stream(job["work_id"])
                         block = stream.read(min(STREAM_CHUNK, remaining))
                         if not block:
                             break
@@ -1443,10 +1603,171 @@ def handler_for(worker, secret):
                 LOG.info("stream disconnected for %s", job["id"])
 
         def serve_drive(self, relative, head):
+            cache = worker.drive_cache
+            requested = self.headers.get("Range")
+            if (head or cache is None or not is_video(relative)
+                    or any(name.startswith("if-") for name in map(str.lower, self.headers))):
+                self.proxy_drive(relative, head)
+                return
+            hint = re.fullmatch(r"bytes=(\d{1,19})-(\d{0,19})", requested.strip()) if requested else None
+            small_range = bool(hint and hint[2] and int(hint[2]) - int(hint[1]) + 1 < BLOCK_SIZE)
+            # Cold index probes must not pull playback prefetch away from the active position.
+            if requested and (hint is None or (small_range
+                                               and not cache.contains(relative, int(hint[1]), int(hint[2])))):
+                self.proxy_drive(relative, head)
+                return
+            req_id = secrets.token_hex(6)
+            t_start = time.monotonic()
+            req_start = int(hint[1]) if hint else 0
+            req_end = int(hint[2]) if (hint and hint[2]) else None
+            cancel_check = lambda: socket_client_disconnected(self.connection)
+            try:
+                stream = cache.open_stream(
+                    relative,
+                    req_start,
+                    req_end,
+                    cache_only=small_range,
+                    cancel_check=cancel_check,
+                )
+            except DriveClientCancelled:
+                self.close_connection = True
+                LOG.info(
+                    "drive_stream req=%s stage=first_read cancelled=client elapsed_ms=%.1f",
+                    req_id,
+                    (time.monotonic() - t_start) * 1000,
+                )
+                return
+            except DriveRangeNotSatisfiable as error:
+                if error.size is not None and error.size > 0:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{error.size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    LOG.info(
+                        "drive_stream req=%s status=416 start=%d elapsed_ms=%.1f",
+                        req_id,
+                        req_start,
+                        (time.monotonic() - t_start) * 1000,
+                    )
+                    return
+                self.proxy_drive(relative, head)
+                return
+            except (DriveCacheError, OSError) as error:
+                if cancel_check():
+                    self.close_connection = True
+                    LOG.info(
+                        "drive_stream req=%s stage=first_read cancelled=client elapsed_ms=%.1f",
+                        req_id,
+                        (time.monotonic() - t_start) * 1000,
+                    )
+                    return
+                LOG.warning(
+                    "drive_stream req=%s stage=first_read fallback=proxy reason=%s elapsed_ms=%.1f",
+                    req_id,
+                    type(error).__name__,
+                    (time.monotonic() - t_start) * 1000,
+                )
+                self.proxy_drive(relative, head)
+                return
+
+            sent_bytes = 0
+            total_length = 0
+            with stream:
+                file = stream.file
+                parsed = parse_range(requested, file.size)
+                if parsed is None:
+                    stream.mark_completed()
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file.size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    LOG.info(
+                        "drive_stream req=%s status=416 start=%d elapsed_ms=%.1f",
+                        req_id,
+                        req_start,
+                        (time.monotonic() - t_start) * 1000,
+                    )
+                    return
+                start, end, partial = parsed
+                total_length = end - start + 1
+                status = 206 if partial else 200
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", video_content_type(relative))
+                    self.send_header("Content-Length", str(total_length))
+                    self.send_header("Accept-Ranges", "bytes")
+                    if partial:
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{file.size}")
+                    if file.etag:
+                        self.send_header("ETag", file.etag)
+                    if file.modified:
+                        self.send_header("Last-Modified", file.modified)
+                    self.send_header(
+                        "Content-Disposition",
+                        f"inline; filename*=UTF-8''{quote(PurePosixPath(relative).name)}",
+                    )
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.request.settimeout(60)
+                    first = stream.first_chunk[:total_length]
+                    if not first:
+                        raise DriveCacheError("empty initial Drive chunk")
+                    self.wfile.write(first)
+                    sent_bytes += len(first)
+                    first_write_ms = (time.monotonic() - t_start) * 1000
+                    metrics = stream.metrics
+                    LOG.info(
+                        "drive_stream req=%s status=%d hit=%s reused=%s promoted=%s "
+                        "start=%d length=%d first_bytes=%d fg_wait_ms=%.1f "
+                        "first_ready_ms=%.1f first_write_ms=%.1f",
+                        req_id,
+                        status,
+                        metrics.cache_hit,
+                        metrics.reused_fetch,
+                        metrics.promoted,
+                        start,
+                        total_length,
+                        len(first),
+                        metrics.fg_wait_ms,
+                        metrics.first_ready_ms,
+                        first_write_ms,
+                    )
+                    while sent_bytes < total_length:
+                        chunk = stream.next_chunk()
+                        if not chunk:
+                            raise DriveCacheError("unexpected end of Drive stream")
+                        remaining = total_length - sent_bytes
+                        if len(chunk) > remaining:
+                            chunk = chunk[:remaining]
+                        self.wfile.write(chunk)
+                        sent_bytes += len(chunk)
+                    stream.mark_completed()
+                except DriveClientCancelled:
+                    self.close_connection = True
+                    LOG.info(
+                        "drive_stream req=%s stage=stream cancelled=client sent=%d/%d elapsed_ms=%.1f",
+                        req_id,
+                        sent_bytes,
+                        total_length,
+                        (time.monotonic() - t_start) * 1000,
+                    )
+                except (DriveCacheError, OSError) as error:
+                    self.close_connection = True
+                    LOG.info(
+                        "drive_stream req=%s stage=stream aborted=%s sent=%d/%d elapsed_ms=%.1f",
+                        req_id,
+                        type(error).__name__,
+                        sent_bytes,
+                        total_length,
+                        (time.monotonic() - t_start) * 1000,
+                    )
+
+        def proxy_drive(self, relative, head):
             parsed = urlsplit(worker.drive.serve_url)
             host = parsed.hostname or "127.0.0.1"
             port = parsed.port or 8788
             connection = None
+            sent_headers = False
             try:
                 connection = http.client.HTTPConnection(host, port, timeout=60)
                 headers = {}
@@ -1456,9 +1777,17 @@ def handler_for(worker, secret):
                     "HEAD" if head else "GET", "/" + quote(relative), headers=headers
                 )
                 response = connection.getresponse()
+                if response.status == 416:
+                    self.send_response(416)
+                    if response.getheader("Content-Range"):
+                        self.send_header("Content-Range", response.getheader("Content-Range"))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if response.status not in (200, 206):
                     self.send_json(502 if response.status >= 500 else 404, {"error": "Drive stream unavailable"})
                     return
+                sent_headers = True
                 self.send_response(response.status)
                 self.send_header("Content-Type", video_content_type(relative))
                 for name in ("Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"):
@@ -1481,6 +1810,9 @@ def handler_for(worker, secret):
                     self.wfile.write(block)
             except (OSError, http.client.HTTPException) as error:
                 LOG.warning("Drive stream proxy failed: %s", error)
+                if sent_headers:
+                    self.close_connection = True
+                    return
                 try:
                     self.send_json(502, {"error": "Drive stream proxy unavailable"})
                 except (BrokenPipeError, OSError):
@@ -1579,6 +1911,7 @@ def main():
         "--rclone-serve", default=RCLONE_SERVE_URL,
         help="本机回环 rclone serve http 地址（用于 Drive 回源播放）",
     )
+    parser.add_argument("--download-engine", choices=("qbt", "libtorrent"), default="qbt")
     parser.add_argument("--init", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
@@ -1587,16 +1920,32 @@ def main():
         initialize(root)
         return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    jobs = Jobs(root / "jobs.sqlite3")
+    jobs = Jobs(root / "jobs.sqlite3", args.download_engine)
     api_token = (root / "api-token").read_bytes().strip()
     qbt = QBittorrent((root / "qbt-password").read_text(encoding="ascii").strip())
     drive = Drive(args.drive, args.drive_library, args.rclone_serve)
-    worker = Worker(jobs, qbt, drive, root / "downloads")
-    with ThreadingHTTPServer(("127.0.0.1", 8787),
-                             handler_for(worker, b"Bearer " + api_token)) as api:
-        threading.Thread(target=worker.run, name="magnet-worker", daemon=True).start()
-        LOG.info("task API listening on 127.0.0.1:8787")
-        api.serve_forever()
+    libtorrent = None
+    if args.download_engine == "libtorrent" or jobs.uses_libtorrent():
+        import libtorrent as lt
+        libtorrent = Libtorrent(lt, root / "resume")
+        LOG.info("libtorrent %s is available, new tasks use %s", lt.version, args.download_engine)
+    drive_cache = DriveStreamCache(drive.serve_url, root / "drive-stream-cache")
+    worker = Worker(jobs, qbt, drive, root / "downloads", libtorrent, drive_cache)
+
+    def stop(_signal, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 8787),
+                                 handler_for(worker, b"Bearer " + api_token)) as api:
+            threading.Thread(target=worker.run, name="magnet-worker", daemon=True).start()
+            LOG.info("task API listening on 127.0.0.1:8787")
+            api.serve_forever()
+    finally:
+        drive_cache.close()
+        if libtorrent is not None:
+            libtorrent.close()
 
 
 if __name__ == "__main__":

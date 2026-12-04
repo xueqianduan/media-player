@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 
+engine=qbt
+case "${1:-}" in
+    --libtorrent) engine=libtorrent ;;
+    '') ;;
+    *) printf '%s\n' 'Usage: install-magnet-jobs.sh [--libtorrent]' >&2; exit 2 ;;
+esac
+
 if [[ $(id -u) == 0 ]]; then
     printf '%s\n' "Run as the VPS user that owns the gdrive rclone configuration." >&2
     exit 1
@@ -14,6 +21,11 @@ for command in python3 qbittorrent-nox rclone systemctl loginctl; do
     }
 done
 
+if [[ "$engine" == libtorrent ]] && ! /usr/bin/python3 -c 'import libtorrent'; then
+    printf '%s\n' 'Install the Ubuntu python3-libtorrent package before enabling libtorrent.' >&2
+    exit 1
+fi
+
 remotes=$(rclone listremotes)
 if ! grep -Fxq 'gdrive:' <<< "$remotes"; then
     printf '%s\n' 'Configure the VPS rclone remote as gdrive: before installing.' >&2
@@ -24,7 +36,8 @@ source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 state_dir="$HOME/.local/share/lumiplayer-magnet"
 unit_dir="$HOME/.config/systemd/user"
 install -d -m 700 "$state_dir" "$unit_dir"
-install -m 700 "$source_dir/magnet_jobs.py" "$state_dir/magnet_jobs.py"
+install -m 700 "$source_dir/magnet_jobs.py" "$source_dir/magnet_libtorrent.py" \
+    "$source_dir/magnet_drive_cache.py" "$state_dir"
 python3 "$state_dir/magnet_jobs.py" --init
 
 cat > "$unit_dir/lumiplayer-magnet-qbt.service" <<'UNIT'
@@ -57,14 +70,14 @@ RestartSec=3
 WantedBy=default.target
 UNIT
 
-cat > "$unit_dir/lumiplayer-magnet.service" <<'UNIT'
+cat > "$unit_dir/lumiplayer-magnet.service" <<UNIT
 [Unit]
 Description=LumiPlayer magnet task API and Drive worker
 Wants=lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service
 After=lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service
 
 [Service]
-ExecStart=/usr/bin/python3 %h/.local/share/lumiplayer-magnet/magnet_jobs.py
+ExecStart=/usr/bin/python3 %h/.local/share/lumiplayer-magnet/magnet_jobs.py --download-engine=$engine
 Restart=on-failure
 RestartSec=3
 
@@ -83,4 +96,5 @@ for attempt in {1..20}; do
 done
 systemctl --user daemon-reload
 systemctl --user enable lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service lumiplayer-magnet.service
-systemctl --user restart lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service lumiplayer-magnet.service
+systemctl --user start lumiplayer-magnet-qbt.service lumiplayer-magnet-rclone.service
+systemctl --user restart lumiplayer-magnet.service

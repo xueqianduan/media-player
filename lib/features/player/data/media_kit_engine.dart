@@ -21,12 +21,13 @@ import '../domain/playback_tracks.dart';
 
 /// media_kit 播放引擎实现（data 层适配器）。
 class MediaKitPlaybackEngine implements VideoPlaybackEngine {
-  MediaKitPlaybackEngine() {
+  MediaKitPlaybackEngine({this.onDemandSource}) {
     _player = Player();
     _controller = VideoController(_player);
     _trackListSubscription = _player.stream.tracks.listen(_replaceTracks);
   }
 
+  final bool Function(String source)? onDemandSource;
   late final Player _player;
   late final VideoController _controller;
   late final StreamSubscription<Tracks> _trackListSubscription;
@@ -43,6 +44,7 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
   PlaybackAudio _audio = const PlaybackAudio.loading();
   bool _audioLoading = true;
   double _volume = 1;
+  bool _onDemand = false;
 
   Player get player => _player;
   VideoController get videoController => _controller;
@@ -66,8 +68,26 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
 
     final Stopwatch watch = Stopwatch()..start();
     try {
+      final bool onDemand = onDemandSource?.call(source) ?? false;
+      final PlatformPlayer? platform = _player.platform;
+      if (platform is NativePlayer && (onDemand || _onDemand)) {
+        // The VPS can return 503 while a requested piece is still downloading.
+        // FFmpeg retries that Range over HTTPS without moving the playback time.
+        await platform.setProperty(
+          'stream-lavf-o',
+          onDemand
+              ? 'reconnect=1,reconnect_on_network_error=1,'
+                    'reconnect_on_http_error=503,reconnect_delay_max=2'
+              : '',
+        );
+      }
+      _onDemand = onDemand;
       await _player.open(
-        Media(source, httpHeaders: httpHeaders),
+        Media(
+          source,
+          httpHeaders: httpHeaders,
+          start: onDemand && startAt > Duration.zero ? startAt : null,
+        ),
         play: autoPlay,
       );
       // open() 返回只代表命令被接受，不代表真的解析出了媒体。
@@ -83,7 +103,7 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
       if (total <= Duration.zero) {
         throw const PlaybackException('视频解析失败：读不到时长，文件可能损坏或格式不受支持');
       }
-      if (startAt > Duration.zero) {
+      if (!onDemand && startAt > Duration.zero) {
         Duration target = startAt;
         if (target > total) target = total;
         try {

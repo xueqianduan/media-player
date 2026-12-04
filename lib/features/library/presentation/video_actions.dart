@@ -103,6 +103,7 @@ class RemotePlaybackItem {
     this.httpHeaders = const <String, String>{},
     this.sizeBytes,
     this.isStreamingPartial = false,
+    this.isOnDemandStream = false,
     this.progressLoader,
   });
 
@@ -114,6 +115,9 @@ class RemotePlaybackItem {
 
   /// 正在下载、允许边下边播。
   final bool isStreamingPartial;
+
+  /// The VPS can prioritize arbitrary ranges while this file is downloading.
+  final bool isOnDemandStream;
 
   /// 返回 0~1 的可播进度；null 表示服务端暂未给出。
   final Future<double?> Function()? progressLoader;

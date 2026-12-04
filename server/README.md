@@ -1,16 +1,20 @@
 # LumiPlayer VPS 磁力任务服务
 
-使用 Python 3.11+、qBittorrent-nox 4.6 和已有的 rclone `gdrive:`。服务在 VPS 上接收磁力链接，把任务写入 SQLite，后台下载并把文件逐一转存到 `gdrive:LumiPlayer-Jobs/<job_id>/`。Drive 返回的文件大小和 MD5 与本地文件一致后，任务才会显示 `completed`。
+使用 Python 3.11+、qBittorrent-nox 4.6 和已有的 rclone `gdrive:`。Ubuntu 上可为新任务启用 `python3-libtorrent`，支持按播放请求优先下载分片。服务在 VPS 上接收磁力链接，把任务写入 SQLite，后台下载并把文件逐一转存到 `gdrive:LumiPlayer-Jobs/<job_id>/`。Drive 返回的文件大小和 MD5 与本地文件一致后，任务才会显示 `completed`。
 
 ## 安装
 
-将 `magnet_jobs.py` 和 `install-magnet-jobs.sh` 放到 VPS 上的同一目录。用拥有 `gdrive:` 配置的普通用户运行以下命令。
+将 `magnet_jobs.py`、`magnet_libtorrent.py`、`magnet_drive_cache.py` 和 LF 换行的 `install-magnet-jobs.sh` 放到 VPS 上的同一目录。用拥有 `gdrive:` 配置的普通用户运行以下命令。
 
 ```bash
 bash install-magnet-jobs.sh
 ```
 
-安装程序创建独立的 qBittorrent 配置和下载目录，使用本机 `8081`，任务 API 使用本机 `8787`。两个 systemd 用户服务在该用户退出 SSH 后继续运行，VPS 重启后会自动启动。下载文件、SQLite 数据库和 API 令牌位于 `~/.local/share/lumiplayer-magnet/`。
+在 Ubuntu 安装 `python3-libtorrent` 后，运行 `bash install-magnet-jobs.sh --libtorrent` 为新资源启用 libtorrent。资源使用的下载引擎随任务记录保存。再次用无参数命令安装，只会将之后的新资源切回 qBittorrent，已有 libtorrent 任务仍需要这个 Python 包。
+
+qBittorrent 管理接口、任务 API 和 Drive 回源分别监听本机 `8081`、`8787` 和 `8788`。systemd 用户服务在退出 SSH 后继续运行。下载文件、SQLite 数据库、libtorrent 断点和 API 令牌位于 `~/.local/share/lumiplayer-magnet/`。
+
+Drive 播放会预读约 24 MiB，并把已读取的数据存到 `drive-stream-cache/`。缓存以 2 MiB 块滚动淘汰，上限 1024 MiB，服务重启时清空。
 
 ## 提交与查询
 

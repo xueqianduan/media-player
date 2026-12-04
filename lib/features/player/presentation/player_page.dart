@@ -120,19 +120,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         queue: PlaybackQueue(mediaIds: const <String>[]),
         mediaById: const <String, MediaItem>{},
         resolveSource: (_) async => null,
-        onSaveProgress:
-            ({
-              required String mediaId,
-              required int positionMs,
-              required int durationMs,
-              required bool completed,
-            }) {},
+        onSaveProgress: ({
+          required String mediaId,
+          required int positionMs,
+          required int durationMs,
+          required bool completed,
+        }) {},
       );
       return;
     }
 
+    final Set<String> onDemandSources = <String>{
+      for (final RemotePlaybackItem item in widget.args.remoteItems)
+        if (item.isOnDemandStream) item.url,
+    };
     _session = PlaybackSession(
-      engine: MediaKitPlaybackEngine(),
+      engine: MediaKitPlaybackEngine(onDemandSource: onDemandSources.contains),
       queue: PlaybackQueue(
         mediaIds: widget.args.mediaIds,
         startIndex: widget.args.startIndex,
@@ -146,7 +149,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       },
       httpHeadersFor: (MediaItem item) =>
           _remoteById[item.id]?.httpHeaders ?? const <String, String>{},
-      openTimeout: _remoteById.isEmpty
+      canSeekOnDemand: (MediaItem item) =>
+          _remoteById[item.id]?.isOnDemandStream ?? false,
+      openTimeout: onDemandSources.isNotEmpty
+          ? const Duration(seconds: 60)
+          : _remoteById.isEmpty
           ? const Duration(seconds: 10)
           : const Duration(seconds: 30),
       onSaveProgress:
@@ -615,6 +622,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   Future<void> _seekBy(Duration delta) async {
     await _session.seekBy(delta);
+    if (!mounted) return;
     _showHint(
       delta.isNegative
           ? '快退 ${delta.inSeconds.abs()} 秒'
@@ -648,7 +656,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void _onHorizontalStart(DragStartDetails details) {
     final double durationMs = _session.duration.value.inMilliseconds.toDouble();
     _seeking = true;
-    _seekStartMs = _session.position.value.inMilliseconds.toDouble();
+    _seekStartMs = (_session.pendingStreamSeek.value ?? _session.position.value)
+        .inMilliseconds
+        .toDouble();
     _seekAccumMs = 0;
     _seekTargetMs = _seekStartMs;
     // 一整屏宽度大约覆盖 20 秒 ~ 3 分钟：短视频不粗、长视频不慢。
@@ -1649,11 +1659,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 valueListenable: _session.error,
                 builder: (BuildContext context, String? error, _) {
                   if (error != null) {
-                    return _ErrorView(
-                      message: error,
-                      onRetry: () =>
-                          _session.start(startAt: _session.position.value),
-                    );
+                    return _ErrorView(message: error, onRetry: _session.retry);
                   }
                   return ClipRect(
                     child: Transform.translate(
@@ -1677,17 +1683,40 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   child: _buildGestureLayer(),
                 ),
               ),
-              ValueListenableBuilder<bool>(
-                valueListenable: _session.buffering,
-                builder: (BuildContext context, bool buffering, _) {
-                  if (!buffering) return const SizedBox.shrink();
-                  return const Center(
-                    child: SizedBox(
-                      width: 34,
-                      height: 34,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        color: Colors.white70,
+              ListenableBuilder(
+                listenable: Listenable.merge(<Listenable>[
+                  _session.buffering,
+                  _session.pendingStreamSeek,
+                ]),
+                builder: (BuildContext context, _) {
+                  final Duration? target = _session.pendingStreamSeek.value;
+                  if (target == null && !_session.buffering.value) {
+                    return const SizedBox.shrink();
+                  }
+                  return IgnorePointer(
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.4,
+                              color: Colors.white70,
+                            ),
+                          ),
+                          if (target != null) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Text(
+                              '正在缓冲 ${formatDuration(target.inMilliseconds)}',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   );
@@ -2057,12 +2086,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     return ValueListenableBuilder<Duration>(
       valueListenable: _session.position,
       builder: (BuildContext context, Duration position, _) {
-        return ValueListenableBuilder<Duration>(
-          valueListenable: _session.duration,
-          builder: (BuildContext context, Duration duration, _) {
+        return ListenableBuilder(
+          listenable: Listenable.merge(<Listenable>[
+            _session.duration,
+            _session.pendingStreamSeek,
+          ]),
+          builder: (BuildContext context, _) {
+            final Duration duration = _session.duration.value;
             final double total = duration.inMilliseconds.toDouble();
             final double currentMs =
-                _dragPositionMs ?? position.inMilliseconds.toDouble();
+                _dragPositionMs ??
+                (_session.pendingStreamSeek.value ?? position).inMilliseconds
+                    .toDouble();
             final double safe = total <= 0 ? 0 : currentMs.clamp(0, total);
             final double? ready = _streamItem == null ? null : _readyRatio;
             // 进度条左右两侧显示时间：左侧已播放，右侧总时长。
@@ -2096,9 +2131,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                               child: Container(
                                 height: 3,
                                 decoration: BoxDecoration(
-                                  color: const Color(
-                                    0xFF8FA2FF,
-                                  ).withValues(alpha: 0.6),
+                                  color: const Color(0xFF8FA2FF)
+                                      .withValues(alpha: 0.6),
                                   borderRadius: BorderRadius.circular(2),
                                 ),
                               ),
@@ -2139,9 +2173,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                 '${(ratio * 100).toStringAsFixed(0)}%',
                               );
                             }
-                            await _session.seekTo(
+                            final Future<void> seek = _session.seekTo(
                               Duration(milliseconds: target.round()),
                             );
+                            if (_session.pendingStreamSeek.value != null) {
+                              setState(() => _dragPositionMs = null);
+                              await seek;
+                              return;
+                            }
+                            await seek;
                             if (mounted) {
                               setState(() => _dragPositionMs = null);
                             }

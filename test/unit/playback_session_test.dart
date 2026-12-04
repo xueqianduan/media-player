@@ -11,6 +11,7 @@ void main() {
   late _FakeEngine engine;
   late List<_SavedProgress> saved;
   late PlaybackSession session;
+  late bool onDemand;
 
   MediaItem item(String id) => MediaItem(
     id: id,
@@ -32,6 +33,7 @@ void main() {
   setUp(() {
     engine = _FakeEngine();
     saved = <_SavedProgress>[];
+    onDemand = false;
     session = PlaybackSession(
       engine: engine,
       queue: PlaybackQueue(
@@ -40,6 +42,7 @@ void main() {
       ),
       mediaById: <String, MediaItem>{'a': item('a'), 'b': item('b')},
       resolveSource: (MediaItem media) async => '/resolved/${media.id}.mp4',
+      canSeekOnDemand: (MediaItem media) => onDemand && media.id == 'a',
       onSaveProgress:
           ({
             required String mediaId,
@@ -86,6 +89,59 @@ void main() {
     expect(saved.last.completed, isFalse);
   });
 
+  test('旧任务跳转立即更新位置，沿用原来的播放路径', () async {
+    await session.start();
+    await session.seekTo(const Duration(seconds: 70));
+
+    expect(session.position.value, const Duration(seconds: 70));
+    expect(session.pendingStreamSeek.value, isNull);
+    expect(engine.opened, hasLength(1));
+  });
+
+  test('按需跳转保留最后一次目标，等到实际位置就绪才结束缓冲', () async {
+    onDemand = true;
+    engine.holdSeek = true;
+    await session.start();
+    engine.emitPosition(const Duration(seconds: 5));
+    engine.emitBuffering(true);
+    await Future<void>.delayed(Duration.zero);
+
+    await session.seekTo(const Duration(seconds: 70));
+    await session.seekTo(const Duration(seconds: 90));
+    engine.emitPosition(const Duration(seconds: 70));
+    await Future<void>.delayed(Duration.zero);
+    expect(session.pendingStreamSeek.value, const Duration(seconds: 90));
+
+    engine.emitPosition(const Duration(seconds: 90));
+    await Future<void>.delayed(const Duration(milliseconds: 210));
+    expect(session.pendingStreamSeek.value, const Duration(seconds: 90));
+
+    engine.emitBuffering(false);
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+    expect(session.pendingStreamSeek.value, isNull);
+    expect(session.position.value, const Duration(seconds: 90));
+    expect(engine.playing, isTrue);
+    expect(engine.opened, hasLength(1));
+  });
+
+  test('按需跳转读流失败时自动从目标位置重开，尊重暂停', () async {
+    onDemand = true;
+    engine.holdSeek = true;
+    await session.start();
+    await session.togglePlay();
+    await Future<void>.delayed(Duration.zero);
+
+    await session.seekTo(const Duration(seconds: 75));
+    engine.emitError('HTTP 503');
+    await Future<void>.delayed(const Duration(milliseconds: 240));
+
+    expect(engine.opened, hasLength(2));
+    expect(engine.openedAt.last, const Duration(seconds: 75));
+    expect(session.pendingStreamSeek.value, isNull);
+    expect(session.error.value, isNull);
+    expect(engine.playing, isFalse);
+  });
+
   test('播放完成写入已看完并自动播放下一集', () async {
     await session.start();
     engine.emitDuration(const Duration(seconds: 100));
@@ -130,13 +186,12 @@ void main() {
       queue: PlaybackQueue(mediaIds: <String>['a']),
       mediaById: <String, MediaItem>{'a': item('a')},
       resolveSource: (MediaItem media) async => null,
-      onSaveProgress:
-          ({
-            required String mediaId,
-            required int positionMs,
-            required int durationMs,
-            required bool completed,
-          }) {},
+      onSaveProgress: ({
+        required String mediaId,
+        required int positionMs,
+        required int durationMs,
+        required bool completed,
+      }) {},
     );
 
     await session.start();
@@ -172,6 +227,8 @@ class _FakeEngine implements VideoPlaybackEngine {
   final StreamController<String> _error = StreamController<String>.broadcast();
 
   final List<String> opened = <String>[];
+  final List<Duration> openedAt = <Duration>[];
+  bool holdSeek = false;
   bool playing = false;
   double _speed = 1;
   Duration _positionValue = Duration.zero;
@@ -189,6 +246,10 @@ class _FakeEngine implements VideoPlaybackEngine {
 
   void emitCompleted() => _completed.add(true);
 
+  void emitBuffering(bool value) => _buffering.add(value);
+
+  void emitError(String message) => _error.add(message);
+
   @override
   Future<void> open(
     String source, {
@@ -198,6 +259,7 @@ class _FakeEngine implements VideoPlaybackEngine {
     Duration openTimeout = const Duration(seconds: 10),
   }) async {
     opened.add(source);
+    openedAt.add(startAt);
     emitDuration(const Duration(seconds: 100));
     if (startAt > Duration.zero) {
       emitPosition(startAt);
@@ -219,7 +281,9 @@ class _FakeEngine implements VideoPlaybackEngine {
   }
 
   @override
-  Future<void> seek(Duration position) async => emitPosition(position);
+  Future<void> seek(Duration position) async {
+    if (!holdSeek) emitPosition(position);
+  }
 
   @override
   Future<void> setSpeed(double speed) async => _speed = speed;

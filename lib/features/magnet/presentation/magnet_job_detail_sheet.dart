@@ -167,6 +167,7 @@ class _MagnetJobDetailSheetState extends State<_MagnetJobDetailSheet> {
 
   bool _streamable(int index) =>
       _streamingFor(index)?['streamable'] == true ||
+      _streamingFor(index)?['mode'] == 'on_demand' ||
       (_job['state'] != 'downloading' &&
           _jobFiles(_job).any(
             (MagnetJson file) =>
@@ -240,7 +241,8 @@ class _MagnetJobDetailSheetState extends State<_MagnetJobDetailSheet> {
         _opening = false;
       }
       if (!mounted) return;
-      if (!_isReady(file, index)) {
+      if (_streamingFor(index)?['mode'] != 'on_demand' &&
+          !_isReady(file, index)) {
         // 首尾分片还没落盘：只开启优先下载并提示，避免播放器直接报错。
         showToast(context, '首尾分片仍在缓冲，稍后可播时会自动解锁');
         unawaited(_refresh());
@@ -249,6 +251,8 @@ class _MagnetJobDetailSheetState extends State<_MagnetJobDetailSheet> {
     }
 
     if (!mounted) return;
+    final bool onDemand =
+        partial && _streamingFor(index)?['mode'] == 'on_demand';
     openRemotePlayer(
       context,
       items: <RemotePlaybackItem>[
@@ -259,7 +263,8 @@ class _MagnetJobDetailSheetState extends State<_MagnetJobDetailSheet> {
           httpHeaders: widget.api.authHeaders(),
           sizeBytes: size,
           isStreamingPartial: partial,
-          progressLoader: partial
+          isOnDemandStream: onDemand,
+          progressLoader: partial && !onDemand
               ? () => widget.api.streamProgress(_jobId, index)
               : null,
         ),
@@ -345,9 +350,8 @@ class _MagnetJobDetailSheetState extends State<_MagnetJobDetailSheet> {
                               vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: _stateColor(
-                                context,
-                              ).withValues(alpha: .12),
+                              color: _stateColor(context)
+                                  .withValues(alpha: .12),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(

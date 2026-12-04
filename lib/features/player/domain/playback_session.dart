@@ -17,13 +17,12 @@ import 'playback_queue.dart';
 import 'playback_tracks.dart';
 
 /// 进度保存回调（由 Application 层落库）。
-typedef ProgressSaver =
-    void Function({
-      required String mediaId,
-      required int positionMs,
-      required int durationMs,
-      required bool completed,
-    });
+typedef ProgressSaver = void Function({
+  required String mediaId,
+  required int positionMs,
+  required int durationMs,
+  required bool completed,
+});
 
 /// 播放源解析：相册资源需要先换取本地文件路径。
 typedef SourceResolver = Future<String?> Function(MediaItem item);
@@ -32,14 +31,22 @@ typedef SourceResolver = Future<String?> Function(MediaItem item);
 typedef TrackPreferenceReader = MediaTrackPreference? Function(String mediaId);
 
 /// 记录某部视频当前的字幕与音轨选择。
-typedef TrackPreferenceSaver =
-    void Function({
-      required String mediaId,
-      required String subtitleMode,
-      required String? subtitleTrackId,
-      required String audioMode,
-      required String? audioTrackId,
-    });
+typedef TrackPreferenceSaver = void Function({
+  required String mediaId,
+  required String subtitleMode,
+  required String? subtitleTrackId,
+  required String audioMode,
+  required String? audioTrackId,
+});
+
+class _StreamSeek {
+  _StreamSeek(this.target, this.autoPlay);
+
+  final Duration target;
+  bool autoPlay;
+  bool issued = false;
+  bool retried = false;
+}
 
 /// 播放会话：统一管理播放引擎、播放队列与进度记忆。
 ///
@@ -54,12 +61,14 @@ class PlaybackSession {
     this.readTrackPreference,
     this.saveTrackPreference,
     this.httpHeadersFor,
+    this.canSeekOnDemand,
     this.openTimeout = const Duration(seconds: 10),
     double initialSpeed = 1.0,
   }) : speed = ValueNotifier<double>(initialSpeed) {
     _subscriptions.addAll(<StreamSubscription<dynamic>>[
       engine.positionStream.listen((Duration value) {
         position.value = value;
+        _checkStreamSeek();
       }),
       engine.durationStream.listen((Duration value) {
         if (value > Duration.zero) duration.value = value;
@@ -74,13 +83,27 @@ class PlaybackSession {
       }),
       engine.bufferingStream.listen((bool value) {
         buffering.value = value;
+        _checkStreamSeek();
       }),
       engine.completedStream.listen((bool value) {
         if (value) {
-          unawaited(_handleCompleted());
+          final _StreamSeek? seek = _streamSeek;
+          if (seek == null) {
+            unawaited(_handleCompleted());
+          } else if (seek.target == duration.value && _nearStreamTarget(seek)) {
+            _clearStreamSeek();
+            unawaited(_handleCompleted());
+          } else {
+            unawaited(_retryStreamSeek(seek));
+          }
         }
       }),
       engine.errorStream.listen((String message) {
+        final _StreamSeek? seek = _streamSeek;
+        if (seek != null) {
+          unawaited(_retryStreamSeek(seek));
+          return;
+        }
         error.value = '播放出错：$message';
         status.value = PlaybackStatus.error;
       }),
@@ -110,6 +133,7 @@ class PlaybackSession {
 
   /// 远端串流需要的请求头（Bearer 鉴权）；本地播放返回空表即可。
   final Map<String, String> Function(MediaItem item)? httpHeadersFor;
+  final bool Function(MediaItem item)? canSeekOnDemand;
 
   /// 打开媒体的最长等待时间；网络源比本地文件更慢。
   final Duration openTimeout;
@@ -122,6 +146,9 @@ class PlaybackSession {
   );
   final ValueNotifier<bool> playing = ValueNotifier<bool>(false);
   final ValueNotifier<bool> buffering = ValueNotifier<bool>(false);
+  final ValueNotifier<Duration?> pendingStreamSeek = ValueNotifier<Duration?>(
+    null,
+  );
   final ValueNotifier<double> speed;
   final ValueNotifier<String?> error = ValueNotifier<String?>(null);
   final ValueNotifier<String?> currentMediaId = ValueNotifier<String?>(null);
@@ -148,6 +175,10 @@ class PlaybackSession {
   int _mediaRevision = 0;
   MediaTrackPreference? _pendingTrackPreference;
   bool _restoringTracks = false;
+  _StreamSeek? _streamSeek;
+  _StreamSeek? _failedStreamSeek;
+  Timer? _streamSeekTimeout;
+  Timer? _streamSeekSettle;
 
   MediaItem? get currentItem {
     final String? id = currentMediaId.value;
@@ -173,6 +204,7 @@ class PlaybackSession {
   Future<void> _openCurrent({
     required Duration startAt,
     bool autoPlay = true,
+    bool recoveringStream = false,
   }) async {
     if (_disposed || _opening) return;
     final String? id = queue.currentId;
@@ -189,14 +221,20 @@ class PlaybackSession {
     }
 
     _opening = true;
+    if (!recoveringStream) {
+      _clearStreamSeek();
+      _failedStreamSeek = null;
+    }
     _mediaRevision++;
     currentMediaId.value = id;
     _pendingTrackPreference = readTrackPreference?.call(id);
     _restoringTracks = false;
     completed.value = false;
     error.value = null;
-    position.value = Duration.zero;
-    duration.value = Duration.zero;
+    if (!recoveringStream) {
+      position.value = Duration.zero;
+      duration.value = Duration.zero;
+    }
     subtitles.value = const PlaybackSubtitles.loading();
     subtitleError.value = null;
     audio.value = const PlaybackAudio.loading();
@@ -210,6 +248,7 @@ class PlaybackSession {
       // 解析也要有上限：photo_manager 在云资源上可能长时间不返回。
       // 用 try/catch 而不是 onTimeout 回调，避免解析器返回非空 Future 时的类型问题。
       final String? source = await _resolveWithTimeout(item);
+      if (_disposed) return;
       if (source == null || source.isEmpty) {
         throw const PlaybackException('视频文件不存在或访问权限已失效');
       }
@@ -223,27 +262,34 @@ class PlaybackSession {
             openTimeout: openTimeout,
           )
           .timeout(openTimeout + const Duration(seconds: 15));
+      if (_disposed) return;
       await engine.setSpeed(speed.value);
+      if (_disposed) return;
       subtitles.value = engine.subtitles;
       audio.value = engine.audio;
       status.value = autoPlay ? PlaybackStatus.playing : PlaybackStatus.paused;
     } on TimeoutException {
+      if (_disposed) return;
       error.value = '加载超时，可能是文件过大或存储读取过慢，请重试';
       status.value = PlaybackStatus.error;
     } on PlaybackException catch (exception) {
+      if (_disposed) return;
       error.value = exception.message;
       status.value = PlaybackStatus.error;
     } on Object catch (exception) {
+      if (_disposed) return;
       debugPrint('[LumiPlayer] open failed: $exception');
       error.value = '无法播放该视频，文件可能已损坏或格式不受支持';
       status.value = PlaybackStatus.error;
     } finally {
       _opening = false;
-      if (status.value == PlaybackStatus.error) {
-        _pendingTrackPreference = null;
-      } else {
-        // 轨道列表此时才真正可读，按这部视频上次的选择恢复。
-        unawaited(_restoreTracksWhenReady());
+      if (!_disposed) {
+        if (status.value == PlaybackStatus.error) {
+          _pendingTrackPreference = null;
+        } else {
+          // 轨道列表此时才真正可读，按这部视频上次的选择恢复。
+          unawaited(_restoreTracksWhenReady());
+        }
       }
     }
   }
@@ -336,8 +382,19 @@ class PlaybackSession {
 
   // ===== 播放控制 =====
   Future<void> togglePlay() async {
+    final _StreamSeek? seek = _streamSeek;
+    if (seek != null) {
+      seek.autoPlay = !seek.autoPlay;
+      if (_opening) return;
+      if (seek.autoPlay) {
+        await engine.play();
+      } else {
+        await engine.pause();
+      }
+      return;
+    }
     if (status.value == PlaybackStatus.error) {
-      await _openCurrent(startAt: position.value);
+      await retry();
       return;
     }
     if (completed.value) {
@@ -357,13 +414,158 @@ class PlaybackSession {
     Duration value = target;
     if (value < Duration.zero) value = Duration.zero;
     if (max > Duration.zero && value > max) value = max;
+    final MediaItem? item = currentItem;
+    if (item != null && canSeekOnDemand?.call(item) == true) {
+      final bool autoPlay =
+          _streamSeek?.autoPlay ??
+          _failedStreamSeek?.autoPlay ??
+          (playing.value || completed.value);
+      await _beginStreamSeek(value, autoPlay: autoPlay);
+      return;
+    }
     await engine.seek(value);
     position.value = value;
     if (value < max && completed.value) completed.value = false;
     saveProgress();
   }
 
-  Future<void> seekBy(Duration delta) => seekTo(position.value + delta);
+  Future<void> seekBy(Duration delta) =>
+      seekTo((pendingStreamSeek.value ?? position.value) + delta);
+
+  Future<void> retry() async {
+    final _StreamSeek? failed = _failedStreamSeek;
+    if (failed == null) {
+      await _openCurrent(startAt: position.value);
+    } else {
+      await _beginStreamSeek(failed.target, autoPlay: failed.autoPlay);
+    }
+  }
+
+  Future<void> _beginStreamSeek(
+    Duration target, {
+    required bool autoPlay,
+  }) async {
+    if (_disposed) return;
+    _clearStreamSeek();
+    _failedStreamSeek = null;
+    final _StreamSeek seek = _StreamSeek(target, autoPlay);
+    _streamSeek = seek;
+    pendingStreamSeek.value = target;
+    await _issueStreamSeek(seek);
+  }
+
+  Future<void> _issueStreamSeek(_StreamSeek seek) async {
+    if (_disposed || _opening || _streamSeek != seek) return;
+    if (status.value == PlaybackStatus.error) {
+      await _retryStreamSeek(seek);
+      return;
+    }
+    _watchStreamSeek(seek);
+    try {
+      await engine.seek(seek.target);
+      if (_disposed || _streamSeek != seek || _opening) return;
+      seek.issued = true;
+      completed.value = false;
+      _checkStreamSeek();
+    } on Object {
+      await _retryStreamSeek(seek);
+    }
+  }
+
+  void _watchStreamSeek(_StreamSeek seek) {
+    _streamSeekTimeout?.cancel();
+    _streamSeekTimeout = Timer(const Duration(seconds: 65), () {
+      unawaited(_retryStreamSeek(seek));
+    });
+  }
+
+  bool _nearStreamTarget(_StreamSeek seek) =>
+      (position.value - seek.target).abs() <= const Duration(seconds: 1);
+
+  void _checkStreamSeek() {
+    final _StreamSeek? seek = _streamSeek;
+    if (seek == null ||
+        !seek.issued ||
+        _opening ||
+        buffering.value ||
+        !_nearStreamTarget(seek)) {
+      _streamSeekSettle?.cancel();
+      _streamSeekSettle = null;
+      return;
+    }
+    // mpv may publish the new time just before enabling cache buffering.
+    _streamSeekSettle ??= Timer(const Duration(milliseconds: 180), () {
+      _streamSeekSettle = null;
+      if (_streamSeek == seek && !buffering.value) {
+        _clearStreamSeek();
+      }
+    });
+  }
+
+  Future<void> _retryStreamSeek(_StreamSeek seek) async {
+    if (_disposed || _opening || _streamSeek != seek) return;
+    if (seek.retried) {
+      _failStreamSeek(seek);
+      return;
+    }
+    seek.retried = true;
+    seek.issued = false;
+    _streamSeekTimeout?.cancel();
+    _streamSeekSettle?.cancel();
+    _streamSeekSettle = null;
+    await _openCurrent(
+      startAt: seek.target,
+      autoPlay: seek.autoPlay,
+      recoveringStream: true,
+    );
+    if (_disposed) return;
+    final _StreamSeek? latest = _streamSeek;
+    if (latest == null) return;
+    if (status.value == PlaybackStatus.error) {
+      if (latest == seek) {
+        _failStreamSeek(seek);
+      } else {
+        await _issueStreamSeek(latest);
+      }
+      return;
+    }
+    // The user can pause or change the target while the connection reopens.
+    try {
+      if (latest.autoPlay != engine.isPlaying) {
+        if (latest.autoPlay) {
+          await engine.play();
+        } else {
+          await engine.pause();
+        }
+      }
+    } on Object {
+      if (!_disposed && _streamSeek == latest) _failStreamSeek(latest);
+      return;
+    }
+    if (_disposed || _streamSeek != latest) return;
+    if (latest != seek) {
+      await _issueStreamSeek(latest);
+      return;
+    }
+    seek.issued = true;
+    _watchStreamSeek(seek);
+    _checkStreamSeek();
+  }
+
+  void _failStreamSeek(_StreamSeek seek) {
+    _failedStreamSeek = seek;
+    _clearStreamSeek();
+    error.value = '该位置暂时无法播放，请重试';
+    status.value = PlaybackStatus.error;
+  }
+
+  void _clearStreamSeek() {
+    _streamSeekTimeout?.cancel();
+    _streamSeekSettle?.cancel();
+    _streamSeekSettle = null;
+    _streamSeek = null;
+    pendingStreamSeek.value = null;
+  }
 
   Future<void> setSpeed(double value) async {
     speed.value = value;
@@ -510,6 +712,7 @@ class PlaybackSession {
       debugPrint('保存进度失败：$error');
     }
     _disposed = true;
+    _clearStreamSeek();
     for (final StreamSubscription<dynamic> subscription in _subscriptions) {
       try {
         await subscription.cancel();
@@ -528,6 +731,7 @@ class PlaybackSession {
     duration.dispose();
     playing.dispose();
     buffering.dispose();
+    pendingStreamSeek.dispose();
     speed.dispose();
     error.dispose();
     currentMediaId.dispose();
