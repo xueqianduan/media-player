@@ -937,8 +937,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   child: SingleChildScrollView(
                     child: switch (_panel) {
                       _PlayerPanel.speed => _buildSpeedPanel(),
+                      _PlayerPanel.subtitle => _buildSubtitlePanel(),
+                      _PlayerPanel.audio => _buildAudioPanel(),
                       _PlayerPanel.queue => _buildQueuePanel(),
-                      _PlayerPanel.tracks => _buildTracksPanel(),
                       _PlayerPanel.more => _buildMorePanel(),
                       null => const SizedBox.shrink(),
                     },
@@ -1079,51 +1080,46 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             ],
           ),
           const SizedBox(height: 22),
-          ValueListenableBuilder<PlaybackSubtitles>(
-            valueListenable: _session.subtitles,
-            builder: (BuildContext context, PlaybackSubtitles subtitles, _) {
-              return ValueListenableBuilder<PlaybackAudio>(
-                valueListenable: _session.audio,
-                builder: (BuildContext context, PlaybackAudio audio, _) {
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => _openPanel(_PlayerPanel.tracks),
-                    child: Row(
-                      children: <Widget>[
-                        const Icon(
-                          Icons.subtitles_rounded,
-                          size: 16,
-                          color: Colors.white54,
-                        ),
-                        const SizedBox(width: 7),
-                        const Text(
-                          '字幕与音轨',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _tracksSummary(subtitles, audio),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ),
-                        const Icon(
-                          Icons.chevron_right_rounded,
-                          size: 17,
-                          color: Colors.white30,
-                        ),
-                      ],
+          ValueListenableBuilder<PlaybackAudio>(
+            valueListenable: _session.audio,
+            builder: (BuildContext context, PlaybackAudio audio, _) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _openPanel(_PlayerPanel.audio),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(
+                      Icons.audiotrack_rounded,
+                      size: 16,
+                      color: Colors.white54,
                     ),
-                  );
-                },
+                    const SizedBox(width: 7),
+                    const Text(
+                      '音轨',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _audioSummary(audio),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 17,
+                      color: Colors.white30,
+                    ),
+                  ],
+                ),
               );
             },
           ),
@@ -1162,11 +1158,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  String _tracksSummary(PlaybackSubtitles subtitles, PlaybackAudio audio) {
-    if (subtitles.loading || audio.loading) return '读取中…';
-    return '字幕：${_subtitleSummary(subtitles)} · 音轨：${_audioSummary(audio)}';
-  }
-
   String _audioSummary(PlaybackAudio state) {
     if (state.loading) return '读取中…';
     if (!state.hasTracks) return '当前视频无音轨';
@@ -1177,24 +1168,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         for (int i = 0; i < state.tracks.length; i++) {
           if (state.tracks[i].id == state.selection.trackId) {
             return _audioDisplayTitle(state, i);
-          }
-        }
-        return '已选择';
-    }
-  }
-
-  String _subtitleSummary(PlaybackSubtitles state) {
-    if (state.loading) return '读取中…';
-    if (!state.hasTracks) return '当前视频无字幕';
-    switch (state.selection.mode) {
-      case SubtitleSelectionMode.auto:
-        return '自动';
-      case SubtitleSelectionMode.off:
-        return '已关闭';
-      case SubtitleSelectionMode.track:
-        for (int i = 0; i < state.tracks.length; i++) {
-          if (state.tracks[i].id == state.selection.trackId) {
-            return state.tracks[i].displayTitle(i);
           }
         }
         return '已选择';
@@ -1264,7 +1237,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
-  Widget _buildTracksPanel() {
+  /// 独立字幕面板：轨道切换 + 字号与位置设置，从底部倍速旁直接呼出。
+  Widget _buildSubtitlePanel() {
+    final SubtitleFontSize fontSize = ref.watch(
+      settingsControllerProvider.select(
+        (AppSettings settings) => settings.subtitleFontSize,
+      ),
+    );
+    final SubtitlePosition position = ref.watch(
+      settingsControllerProvider.select(
+        (AppSettings settings) => settings.subtitlePosition,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 6, 14, 24),
       child: Column(
@@ -1274,7 +1258,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           Row(
             children: <Widget>[
               const Text(
-                '字幕与音轨',
+                '字幕',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 15,
@@ -1298,10 +1282,84 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             ],
           ),
           const SizedBox(height: 10),
-          _buildTrackSectionTitle('字幕'),
+          _buildTrackSectionTitle('字幕轨道'),
           _buildSubtitleSection(),
           const SizedBox(height: 18),
-          _buildTrackSectionTitle('音轨'),
+          _buildTrackSectionTitle('显示样式'),
+          const SizedBox(height: 4),
+          _SettingsGroup(
+            title: '字号：',
+            children: <Widget>[
+              for (final SubtitleFontSize option in SubtitleFontSize.values)
+                _SettingsOption(
+                  label: option.label,
+                  selected: option == fontSize,
+                  onTap: () {
+                    ref
+                        .read(settingsControllerProvider.notifier)
+                        .setSubtitleFontSize(option);
+                    _showHint('字幕字号：${option.label}');
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _SettingsGroup(
+            title: '位置：',
+            children: <Widget>[
+              for (final SubtitlePosition option in SubtitlePosition.values)
+                _SettingsOption(
+                  label: option.label,
+                  selected: option == position,
+                  onTap: () {
+                    ref
+                        .read(settingsControllerProvider.notifier)
+                        .setSubtitlePosition(option);
+                    _showHint('字幕位置：${option.label}');
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 独立音轨面板：从右上角「更多设置 → 音轨」进入。
+  Widget _buildAudioPanel() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 6, 14, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Text(
+                '音轨',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: _closePanel,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 32,
+                  height: 32,
+                ),
+                icon: const Icon(
+                  Icons.close_rounded,
+                  color: Colors.white38,
+                  size: 18,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           _buildAudioSection(),
         ],
       ),
@@ -1517,24 +1575,70 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
-  /// 字幕跟随控制栏避让，避免被进度条、按钮或竖屏队列预览压住。
-  EdgeInsets _subtitlePadding(BuildContext context) {
-    final double safeBottom = MediaQuery.paddingOf(context).bottom;
+  bool _isLandscapeViewport(BuildContext context) {
+    final Size size = MediaQuery.sizeOf(context);
+    return _landscape || size.width > size.height;
+  }
+
+  double _subtitleFontSize(BuildContext context, SubtitleFontSize size) {
+    final bool landscape = _isLandscapeViewport(context);
+    switch (size) {
+      case SubtitleFontSize.small:
+        return landscape ? 14.0 : 12.5;
+      case SubtitleFontSize.medium:
+        return landscape ? 16.5 : 14.5;
+      case SubtitleFontSize.large:
+        return landscape ? 19.5 : 17.0;
+    }
+  }
+
+  /// 字幕定位：贴近画面底边，按用户设置微调，并在控制栏展开时平滑避让。
+  EdgeInsets _subtitlePadding(
+    BuildContext context,
+    SubtitlePosition position,
+  ) {
+    final EdgeInsets viewPadding = MediaQuery.paddingOf(context);
+    final bool landscape = _isLandscapeViewport(context);
+    final double baseBottom;
+    switch (position) {
+      case SubtitlePosition.low:
+        baseBottom = landscape ? 12 : 16;
+      case SubtitlePosition.standard:
+        baseBottom = landscape ? 22 : 28;
+      case SubtitlePosition.high:
+        baseBottom = landscape ? 48 : 56;
+    }
+    final double horizontal = landscape ? 28 : 16;
     if (!_controlsVisible || _locked) {
-      return EdgeInsets.fromLTRB(20, 0, 20, 20 + safeBottom);
+      return EdgeInsets.fromLTRB(
+        horizontal + viewPadding.left,
+        0,
+        horizontal + viewPadding.right,
+        baseBottom + viewPadding.bottom,
+      );
     }
-    final double controlsHeight;
-    if (_landscape) {
-      controlsHeight = 76;
+    final double controlsClearance;
+    if (landscape) {
+      controlsClearance = 82;
     } else if (_session.queue.length > 1) {
-      controlsHeight = 216;
+      controlsClearance = 216;
     } else {
-      controlsHeight = 128;
+      controlsClearance = 124;
     }
-    return EdgeInsets.fromLTRB(20, 0, 20, controlsHeight + safeBottom);
+    final double effectiveBottom = baseBottom > controlsClearance
+        ? baseBottom
+        : controlsClearance;
+    return EdgeInsets.fromLTRB(
+      horizontal + viewPadding.left,
+      0,
+      horizontal + viewPadding.right,
+      effectiveBottom + viewPadding.bottom,
+    );
   }
 
   void _showSpeedSheet() => _openPanel(_PlayerPanel.speed);
+
+  void _showSubtitleSheet() => _openPanel(_PlayerPanel.subtitle);
 
   void _showMoreSheet() => _openPanel(_PlayerPanel.more);
 
@@ -1654,6 +1758,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         (AppSettings settings) => settings.videoScaleMode,
       ),
     );
+    final SubtitleFontSize subtitleFontSize = ref.watch(
+      settingsControllerProvider.select(
+        (AppSettings settings) => settings.subtitleFontSize,
+      ),
+    );
+    final SubtitlePosition subtitlePosition = ref.watch(
+      settingsControllerProvider.select(
+        (AppSettings settings) => settings.subtitlePosition,
+      ),
+    );
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -1687,12 +1801,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         child: VideoSurface(
                           engine: _session.engine,
                           fit: _fitFor(scaleMode),
-                          subtitlePadding: _subtitlePadding(context),
                         ),
                       ),
                     ),
                   );
                 },
+              ),
+              Positioned.fill(
+                child: PlayerSubtitleOverlay(
+                  engine: _session.engine,
+                  padding: _subtitlePadding(context, subtitlePosition),
+                  fontSize: _subtitleFontSize(context, subtitleFontSize),
+                ),
               ),
               // 手势层放在控制层下方：按钮不再被父级 GestureDetector 抢走点击。
               Positioned.fill(
@@ -2248,17 +2368,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         return ValueListenableBuilder<double>(
           valueListenable: _session.speed,
           builder: (BuildContext context, double speed, _) {
-            return _PlayerControlBar(
-              playing: playing,
-              speedLabel: '${_formatSpeed(speed)}x',
-              landscape: _landscape,
-              hasPrevious: _session.queue.hasPrevious,
-              hasNext: _session.queue.hasNext,
-              onPrevious: () => _session.previous(),
-              onTogglePlay: _togglePlay,
-              onNext: () => _session.next(),
-              onSpeed: _showSpeedSheet,
-              onOrientation: _toggleOrientation,
+            return ValueListenableBuilder<PlaybackSubtitles>(
+              valueListenable: _session.subtitles,
+              builder: (BuildContext context, PlaybackSubtitles subtitles, _) {
+                final bool subtitleOff =
+                    subtitles.selection.mode == SubtitleSelectionMode.off;
+                final bool subtitleActive =
+                    subtitles.hasTracks && !subtitleOff;
+                return _PlayerControlBar(
+                  playing: playing,
+                  speedLabel: '${_formatSpeed(speed)}x',
+                  subtitleActive: subtitleActive,
+                  subtitleOff: subtitleOff,
+                  landscape: _landscape,
+                  hasPrevious: _session.queue.hasPrevious,
+                  hasNext: _session.queue.hasNext,
+                  onPrevious: () => _session.previous(),
+                  onTogglePlay: _togglePlay,
+                  onNext: () => _session.next(),
+                  onSubtitle: _showSubtitleSheet,
+                  onSpeed: _showSpeedSheet,
+                  onOrientation: _toggleOrientation,
+                );
+              },
             );
           },
         );
@@ -2355,29 +2487,35 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 }
 
 // ===== 控制层与面板用到的小组件 =====
-/// 播放控制栏：上一集 / 播放暂停 / 下一集，右侧为倍速与横竖屏，全部小图标横向排列。
+/// 播放控制栏：上一集 / 播放暂停 / 下一集，右侧为字幕、倍速与横竖屏，全部小图标横向排列。
 class _PlayerControlBar extends StatelessWidget {
   const _PlayerControlBar({
     required this.playing,
     required this.speedLabel,
+    required this.subtitleActive,
+    required this.subtitleOff,
     required this.landscape,
     required this.hasPrevious,
     required this.hasNext,
     required this.onPrevious,
     required this.onTogglePlay,
     required this.onNext,
+    required this.onSubtitle,
     required this.onSpeed,
     required this.onOrientation,
   });
 
   final bool playing;
   final String speedLabel;
+  final bool subtitleActive;
+  final bool subtitleOff;
   final bool landscape;
   final bool hasPrevious;
   final bool hasNext;
   final VoidCallback onPrevious;
   final VoidCallback onTogglePlay;
   final VoidCallback onNext;
+  final VoidCallback onSubtitle;
   final VoidCallback onSpeed;
   final VoidCallback onOrientation;
 
@@ -2407,6 +2545,12 @@ class _PlayerControlBar extends StatelessWidget {
             onTap: onNext,
           ),
           const Spacer(),
+          _SubtitleBadge(
+            active: subtitleActive,
+            off: subtitleOff,
+            onTap: onSubtitle,
+          ),
+          const SizedBox(width: 6),
           _SpeedBadge(label: speedLabel, onTap: onSpeed),
           const SizedBox(width: 4),
           _ControlIcon(
@@ -2520,6 +2664,55 @@ class _ControlIcon extends StatelessWidget {
           icon,
           size: size,
           color: Colors.white.withValues(alpha: enabled ? 1 : 0.26),
+        ),
+      ),
+    );
+  }
+}
+
+/// 字幕小胶囊：图标 + 「字幕」，放在倍速旁，直观反映当前字幕状态。
+class _SubtitleBadge extends StatelessWidget {
+  const _SubtitleBadge({
+    required this.active,
+    required this.off,
+    required this.onTap,
+  });
+
+  final bool active;
+  final bool off;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: active
+              ? AppColors.primary.withValues(alpha: 0.20)
+              : Colors.white.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              off ? Icons.subtitles_off_rounded : Icons.subtitles_rounded,
+              size: 18,
+              color: active ? AppColors.primary : Colors.white70,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '字幕',
+              style: TextStyle(
+                color: active ? Colors.white : Colors.white70,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -2847,4 +3040,4 @@ class _SettingsOption extends StatelessWidget {
 }
 
 /// 播放器内嵌面板类型。
-enum _PlayerPanel { speed, more, queue, tracks }
+enum _PlayerPanel { speed, subtitle, audio, more, queue }

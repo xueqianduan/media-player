@@ -45,6 +45,42 @@ enum VideoScaleMode {
   }
 }
 
+/// 字幕字号档位。
+enum SubtitleFontSize {
+  small('小'),
+  medium('标准'),
+  large('大');
+
+  const SubtitleFontSize(this.label);
+
+  final String label;
+
+  static SubtitleFontSize parse(String? value) {
+    return SubtitleFontSize.values.firstWhere(
+      (SubtitleFontSize size) => size.name == value,
+      orElse: () => SubtitleFontSize.medium,
+    );
+  }
+}
+
+/// 字幕垂直位置档位。
+enum SubtitlePosition {
+  low('低'),
+  standard('标准'),
+  high('高');
+
+  const SubtitlePosition(this.label);
+
+  final String label;
+
+  static SubtitlePosition parse(String? value) {
+    return SubtitlePosition.values.firstWhere(
+      (SubtitlePosition pos) => pos.name == value,
+      orElse: () => SubtitlePosition.standard,
+    );
+  }
+}
+
 /// 应用设置。
 class AppSettings {
   const AppSettings({
@@ -58,6 +94,8 @@ class AppSettings {
     this.playlistRepeatMode = RepeatMode.loopAll,
     this.longPressSpeed = 2.0,
     this.videoScaleMode = VideoScaleMode.fit,
+    this.subtitleFontSize = SubtitleFontSize.medium,
+    this.subtitlePosition = SubtitlePosition.standard,
     this.screenshotTipShown = false,
     this.danmakuEnabled = true,
     this.danmakuArea = 0.5,
@@ -113,6 +151,12 @@ class AppSettings {
   /// 播放器画面尺寸。
   final VideoScaleMode videoScaleMode;
 
+  /// 内嵌字幕字号。
+  final SubtitleFontSize subtitleFontSize;
+
+  /// 内嵌字幕垂直位置。
+  final SubtitlePosition subtitlePosition;
+
   /// 是否已经提示过「截图会保存到相册」。
   final bool screenshotTipShown;
 
@@ -154,6 +198,8 @@ class AppSettings {
     RepeatMode? playlistRepeatMode,
     double? longPressSpeed,
     VideoScaleMode? videoScaleMode,
+    SubtitleFontSize? subtitleFontSize,
+    SubtitlePosition? subtitlePosition,
     bool? screenshotTipShown,
     bool? danmakuEnabled,
     double? danmakuArea,
@@ -175,6 +221,8 @@ class AppSettings {
       playlistRepeatMode: playlistRepeatMode ?? this.playlistRepeatMode,
       longPressSpeed: longPressSpeed ?? this.longPressSpeed,
       videoScaleMode: videoScaleMode ?? this.videoScaleMode,
+      subtitleFontSize: subtitleFontSize ?? this.subtitleFontSize,
+      subtitlePosition: subtitlePosition ?? this.subtitlePosition,
       screenshotTipShown: screenshotTipShown ?? this.screenshotTipShown,
       danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
       danmakuArea: danmakuArea ?? this.danmakuArea,
@@ -198,6 +246,8 @@ class AppSettings {
     'playlistRepeatMode': playlistRepeatMode.name,
     'longPressSpeed': longPressSpeed,
     'videoScaleMode': videoScaleMode.name,
+    'subtitleFontSize': subtitleFontSize.name,
+    'subtitlePosition': subtitlePosition.name,
     'screenshotTipShown': screenshotTipShown,
     'danmakuEnabled': danmakuEnabled,
     'danmakuArea': danmakuArea,
@@ -227,6 +277,12 @@ class AppSettings {
             ),
       longPressSpeed: (json['longPressSpeed'] as num?)?.toDouble() ?? 2.0,
       videoScaleMode: VideoScaleMode.parse(json['videoScaleMode'] as String?),
+      subtitleFontSize: SubtitleFontSize.parse(
+        json['subtitleFontSize'] as String?,
+      ),
+      subtitlePosition: SubtitlePosition.parse(
+        json['subtitlePosition'] as String?,
+      ),
       screenshotTipShown: json['screenshotTipShown'] as bool? ?? false,
       danmakuEnabled: json['danmakuEnabled'] as bool? ?? true,
       danmakuArea: ((json['danmakuArea'] as num?)?.toDouble() ?? 0.5).clamp(

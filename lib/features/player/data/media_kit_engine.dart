@@ -442,30 +442,17 @@ class MediaKitPlaybackEngine implements VideoPlaybackEngine {
 /// 渲染层：把引擎的视频输出挂到 Widget 树上。
 ///
 /// 只有 media_kit 引擎有真实画面，其他实现（测试替身）返回黑色占位。
+/// 内置 SubtitleView 不会响应 padding 变化，因此此处关闭它并改由
+/// [PlayerSubtitleOverlay] 独立渲染，确保横竖屏切换和控制栏避让准确。
 class VideoSurface extends StatelessWidget {
   const VideoSurface({
     super.key,
     required this.engine,
     this.fit = BoxFit.contain,
-    this.subtitlePadding = const EdgeInsets.fromLTRB(20, 0, 20, 24),
   });
 
   final VideoPlaybackEngine engine;
   final BoxFit fit;
-  final EdgeInsets subtitlePadding;
-
-  static const TextStyle _subtitleStyle = TextStyle(
-    height: 1.32,
-    fontSize: 30,
-    letterSpacing: 0,
-    wordSpacing: 0,
-    color: Color(0xFFFFFFFF),
-    fontWeight: FontWeight.w500,
-    backgroundColor: Color(0xB3000000),
-    shadows: <Shadow>[
-      Shadow(color: Color(0xFF000000), blurRadius: 3, offset: Offset(0, 1)),
-    ],
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -475,12 +462,128 @@ class VideoSurface extends StatelessWidget {
         fit: fit,
         controls: NoVideoControls,
         wakelock: false,
-        subtitleViewConfiguration: SubtitleViewConfiguration(
-          style: _subtitleStyle,
-          padding: subtitlePadding,
+        subtitleViewConfiguration: const SubtitleViewConfiguration(
+          visible: false,
         ),
       );
     }
     return const ColoredBox(color: Color(0xFF000000));
+  }
+}
+
+/// 响应式内嵌字幕浮层：实时跟随控制栏显隐、横竖屏尺寸与字号/位置设置。
+class PlayerSubtitleOverlay extends StatefulWidget {
+  const PlayerSubtitleOverlay({
+    super.key,
+    required this.engine,
+    required this.padding,
+    this.fontSize = 16.0,
+  });
+
+  final VideoPlaybackEngine engine;
+  final EdgeInsets padding;
+  final double fontSize;
+
+  @override
+  State<PlayerSubtitleOverlay> createState() => _PlayerSubtitleOverlayState();
+}
+
+class _PlayerSubtitleOverlayState extends State<PlayerSubtitleOverlay> {
+  StreamSubscription<List<String>>? _subscription;
+  List<String> _lines = const <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _bindEngine();
+  }
+
+  @override
+  void didUpdateWidget(PlayerSubtitleOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.engine, oldWidget.engine)) {
+      _subscription?.cancel();
+      _subscription = null;
+      _bindEngine();
+    }
+  }
+
+  void _bindEngine() {
+    final VideoPlaybackEngine engine = widget.engine;
+    if (engine is! MediaKitPlaybackEngine) {
+      _lines = const <String>[];
+      return;
+    }
+    _lines = engine.player.state.subtitle;
+    _subscription = engine.player.stream.subtitle.listen((List<String> next) {
+      if (!mounted) return;
+      setState(() => _lines = next);
+    });
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String text = _lines
+        .map((String line) => line.trim())
+        .where((String line) => line.isNotEmpty)
+        .join('\n');
+    if (text.isEmpty) return const SizedBox.shrink();
+
+    return IgnorePointer(
+      child: AnimatedPadding(
+        padding: widget.padding,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (constraints.maxWidth * 0.88).clamp(160.0, 680.0),
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0x8C000000),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      text,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        height: 1.32,
+                        fontSize: widget.fontSize,
+                        letterSpacing: 0.1,
+                        color: const Color(0xFFFFFFFF),
+                        fontWeight: FontWeight.w500,
+                        decoration: TextDecoration.none,
+                        shadows: const <Shadow>[
+                          Shadow(
+                            color: Color(0xD9000000),
+                            blurRadius: 3,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
   }
 }

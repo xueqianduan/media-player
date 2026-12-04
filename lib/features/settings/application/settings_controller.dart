@@ -59,6 +59,16 @@ class SettingsController extends Notifier<AppSettings> {
     _update(state.copyWith(videoScaleMode: mode));
   }
 
+  void setSubtitleFontSize(SubtitleFontSize size) {
+    if (state.subtitleFontSize == size) return;
+    _update(state.copyWith(subtitleFontSize: size));
+  }
+
+  void setSubtitlePosition(SubtitlePosition position) {
+    if (state.subtitlePosition == position) return;
+    _update(state.copyWith(subtitlePosition: position));
+  }
+
   void setPlaylistRepeatMode(RepeatMode mode) {
     _update(state.copyWith(playlistRepeatMode: mode));
   }
